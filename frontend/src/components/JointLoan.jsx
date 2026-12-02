@@ -348,7 +348,7 @@ const secondaryAccountOptions = [
 const initialJointLoans = [];
 
 // Modern custom dropdown component for secondary account selection
-function ModernAccountSelect({ value, onChange, options = [], placeholder = 'Select account', accountObjects = [] }) {
+export function ModernAccountSelect({ value, onChange, options = [], placeholder = 'Select account', accountObjects = [] }) {
 	const [isOpen, setIsOpen] = useState(false);
 	const [openUpward, setOpenUpward] = useState(false);
 	const [menuMaxHeight, setMenuMaxHeight] = useState(240);
@@ -3097,7 +3097,7 @@ function ScheduleStatusDropdown({ value, onChange, options }) {
 }
 
 // Modern Custom Dropdown Component for Joint Loan Status Filter
-function ModernStatusDropdown({ value, onChange, options = [] }) {
+export function ModernStatusDropdown({ value, onChange, options = [] }) {
 	const [isOpen, setIsOpen] = useState(false);
 	const dropdownRef = useRef(null);
 
@@ -8131,7 +8131,7 @@ export function JointLoanDetailsPage({
 	};
 
 	const handleScheduleDateChange = (sNo, field, val) => {
-		const isSecEditor = !userPerms?.isAdmin && isUserSecManager;
+		const isSecEditor = !userPerms?.isAdmin && isUserSecManager && !isUserPriManager;
 		const isPriEditor = !userPerms?.isAdmin && isUserPriManager;
 		if (!userPerms?.isAdmin && !isSystemAdmin && !isSecEditor && !isPriEditor) return;
 		if (isSecEditor && field !== 'dueDate') return;
@@ -8223,7 +8223,7 @@ export function JointLoanDetailsPage({
 							instOverrides.payoutApprovedAt = nowStr;
 							instOverrides.payout_notes = 'Auto-approved by System Admin';
 						} else {
-							const isSecEditor = !userPerms?.isAdmin && isUserSecManager;
+							const isSecEditor = !userPerms?.isAdmin && isUserSecManager && !isUserPriManager;
 							const targetRole = isSecEditor ? 'PRIMARY' : 'SECONDARY';
 							const editorRole = isSecEditor ? 'SECONDARY' : 'PRIMARY';
 							const editorName = activeUser?.name || activeUser?.employee_code || (isSecEditor ? 'Secondary Manager' : 'Primary Manager');
@@ -8299,7 +8299,7 @@ export function JointLoanDetailsPage({
 						// Every time any manager edits payout date:
 						// - If secondary manager edits -> approval request sent to primary manager (target: 'PRIMARY')
 						// - If primary manager edits -> approval request sent to secondary manager (target: 'SECONDARY')
-						const isSecEditor = !userPerms?.isAdmin && isUserSecManager;
+						const isSecEditor = !userPerms?.isAdmin && isUserSecManager && !isUserPriManager;
 						const targetRole = isSecEditor ? 'PRIMARY' : 'SECONDARY';
 						const editorRole = isSecEditor ? 'SECONDARY' : 'PRIMARY';
 						const editorName = activeUser?.name || activeUser?.employee_code || (isSecEditor ? 'Secondary Manager' : 'Primary Manager');
@@ -8358,7 +8358,7 @@ export function JointLoanDetailsPage({
 				const isRecd = field === 'receivedDate';
 				const fieldLabel = isRecd ? 'Received Date' : 'Payout Date';
 				const nowStr = getFormattedNow();
-				const isSecEditor = !userPerms?.isAdmin && isUserSecManager;
+				const isSecEditor = !userPerms?.isAdmin && isUserSecManager && !isUserPriManager;
 				const displayOld = baselineVal || 'None';
 				const displayNew = finalVal || 'None';
 
@@ -8527,7 +8527,7 @@ export function JointLoanDetailsPage({
 	};
 
 	const handleClearRowDates = (sNo) => {
-		const isSecEditor = !userPerms?.isAdmin && isUserSecManager;
+		const isSecEditor = !userPerms?.isAdmin && isUserSecManager && !isUserPriManager;
 		if (isSecEditor) return;
 
 		const sNoStr = String(sNo);
@@ -11592,7 +11592,7 @@ export function JointLoanDetailsPage({
 										!isDateBefore(inst.receivedDate, inst.date)
 									);
 									const isPastEmiDate = isPastOrTodayDate(inst.date);
-									const isSecEditor = !userPerms?.isAdmin && isUserSecManager;
+									const isSecEditor = !userPerms?.isAdmin && isUserSecManager && !isUserPriManager;
 									const isPriEditor = !userPerms?.isAdmin && isUserPriManager;
 									const isFirstSubPayoutApproved = Boolean(
 										inst.isPartial &&

@@ -183,9 +183,20 @@ export default function Header({
 	const fetchNotificationData = useCallback(async () => {
 		setIsLoadingNotifs(true);
 		try {
-			const loansRes = await api.getJointLoans();
-			if (Array.isArray(loansRes)) {
-				setLoans(loansRes);
+			const [regularRes, stRes] = await Promise.allSettled([
+				api.getJointLoans(),
+				api.getJointLoansST(),
+			]);
+			const regularLoans =
+				regularRes.status === 'fulfilled' && Array.isArray(regularRes.value)
+					? regularRes.value
+					: [];
+			const stLoans =
+				stRes.status === 'fulfilled' && Array.isArray(stRes.value)
+					? stRes.value.map((l) => ({ ...l, is_st: true }))
+					: [];
+			if (regularRes.status === 'fulfilled' || stRes.status === 'fulfilled') {
+				setLoans([...regularLoans, ...stLoans]);
 			}
 		} catch (err) {
 			console.warn('Error fetching notification loans data:', err);

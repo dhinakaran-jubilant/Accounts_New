@@ -34,6 +34,19 @@ export const formatCurrency = (val) => {
 	return '₹' + Number(val).toLocaleString('en-IN');
 };
 
+const getPaginationRange = (page, totalPages) => {
+	if (totalPages <= 5) {
+		return Array.from({ length: totalPages }, (_, i) => i + 1);
+	}
+	if (page <= 3) {
+		return [1, 2, 3, 4, '...', totalPages];
+	}
+	if (page >= totalPages - 2) {
+		return [1, '...', totalPages - 3, totalPages - 2, totalPages - 1, totalPages];
+	}
+	return [1, '...', page - 1, page, page + 1, '...', totalPages];
+};
+
 // Modern Custom Dropdown Component for Accounts Filter in Settings
 function ModernAccountDropdown({ value = 'ALL', onChange, options = [] }) {
 	const [isOpen, setIsOpen] = useState(false);
@@ -298,6 +311,24 @@ export default function Settings({
 	const [deletingAccount, setDeletingAccount] = useState(null);
 	const [isDeleting, setIsDeleting] = useState(false);
 
+	// Followers Management State
+	const [followers, setFollowers] = useState([]);
+	const [isLoadingFollowers, setIsLoadingFollowers] = useState(true);
+	const [followerSearchQuery, setFollowerSearchQuery] = useState('');
+	const [followerStatusFilter, setFollowerStatusFilter] = useState('ALL'); // 'ALL' | 'active' | 'inactive'
+	const [followerCurrentPage, setFollowerCurrentPage] = useState(1);
+	const [isFollowerModalOpen, setIsFollowerModalOpen] = useState(false);
+	const [editingFollower, setEditingFollower] = useState(null);
+	const [followerFormData, setFollowerFormData] = useState({
+		name: '',
+		phone: '',
+		status: 'active',
+	});
+	const [followerModalError, setFollowerModalError] = useState('');
+	const [isSubmittingFollower, setIsSubmittingFollower] = useState(false);
+	const [deletingFollower, setDeletingFollower] = useState(null);
+	const [isDeletingFollower, setIsDeletingFollower] = useState(false);
+
 	// Toast / Feedback State
 	const [toast, setToast] = useState(null); // { message, type: 'success' | 'error' }
 
@@ -306,7 +337,7 @@ export default function Settings({
 		setTimeout(() => setToast(null), 3500);
 	};
 
-	// Settings Active Tab State: 'accounts' | 'sftp' | 'tally'
+	// Settings Active Tab State: 'accounts' | 'followers' | 'sftp' | 'tally' | 'uncreated-loans'
 	const [activeTab, setActiveTab] = useState('accounts');
 
 	// SFTP Auto-Sync State
@@ -741,8 +772,25 @@ export default function Settings({
 		}
 	};
 
+	// Fetch followers from PostgreSQL
+	const loadFollowers = async () => {
+		setIsLoadingFollowers(true);
+		try {
+			const data = await api.getFollowers();
+			if (Array.isArray(data)) {
+				setFollowers(data);
+			}
+		} catch (err) {
+			console.error('Failed to load followers:', err);
+			showToast('Failed to load followers from database', 'error');
+		} finally {
+			setIsLoadingFollowers(false);
+		}
+	};
+
 	useEffect(() => {
 		loadAccounts();
+		loadFollowers();
 		document.body.style.overflow = '';
 		return () => {
 			document.body.style.overflow = '';
@@ -751,15 +799,130 @@ export default function Settings({
 
 	// Lock background body scrolling when modals are open and always release on close
 	useEffect(() => {
-		if (isModalOpen || deletingAccount) {
+		if (isModalOpen || deletingAccount || isFollowerModalOpen || deletingFollower) {
 			document.body.style.overflow = 'hidden';
+			const onEsc = (e) => {
+				if (e.key === 'Escape') {
+					if (deletingFollower && !isDeletingFollower) setDeletingFollower(null);
+					else if (isFollowerModalOpen && !isSubmittingFollower) setIsFollowerModalOpen(false);
+					else if (deletingAccount && !isDeleting) setDeletingAccount(null);
+					else if (isModalOpen && !isSubmitting) setIsModalOpen(false);
+				}
+			};
+			window.addEventListener('keydown', onEsc);
 			return () => {
 				document.body.style.overflow = '';
+				window.removeEventListener('keydown', onEsc);
 			};
 		} else {
 			document.body.style.overflow = '';
 		}
-	}, [isModalOpen, deletingAccount]);
+	}, [
+		isModalOpen,
+		deletingAccount,
+		isFollowerModalOpen,
+		deletingFollower,
+		isSubmitting,
+		isDeleting,
+		isSubmittingFollower,
+		isDeletingFollower,
+	]);
+
+	// Follower Modal & CRUD Handlers
+	const notifyFollowersUpdated = () => {
+		try {
+			window.dispatchEvent(new CustomEvent('loanDesk_followers_updated'));
+		} catch (e) {}
+	};
+
+	const handleOpenCreateFollower = () => {
+		setEditingFollower(null);
+		setFollowerFormData({
+			name: '',
+			phone: '',
+			status: 'active',
+		});
+		setFollowerModalError('');
+		setIsFollowerModalOpen(true);
+	};
+
+	const handleOpenEditFollower = (follower) => {
+		setEditingFollower(follower);
+		setFollowerFormData({
+			name: follower.name || '',
+			phone: follower.phone || '',
+			status: (follower.status || 'active').toLowerCase(),
+		});
+		setFollowerModalError('');
+		setIsFollowerModalOpen(true);
+	};
+
+	const handleSubmitFollower = async (e) => {
+		e.preventDefault();
+		const trimmedName = followerFormData.name.trim();
+		const trimmedPhone = followerFormData.phone.trim();
+
+		if (!trimmedName) {
+			setFollowerModalError('Follower name is required.');
+			return;
+		}
+
+		setIsSubmittingFollower(true);
+		setFollowerModalError('');
+		try {
+			if (editingFollower) {
+				const res = await api.updateFollower(editingFollower.id, {
+					name: trimmedName,
+					phone: trimmedPhone,
+					status: followerFormData.status,
+				});
+				if (res?.follower) {
+					setFollowers((prev) =>
+						prev
+							.map((f) => (f.id === editingFollower.id ? res.follower : f))
+							.sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+					);
+					showToast(`Follower '${res.follower.name}' updated successfully!`);
+					setIsFollowerModalOpen(false);
+					notifyFollowersUpdated();
+				}
+			} else {
+				const res = await api.createFollower({
+					name: trimmedName,
+					phone: trimmedPhone,
+					status: followerFormData.status,
+				});
+				if (res?.follower) {
+					setFollowers((prev) =>
+						[...prev, res.follower].sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+					);
+					showToast(`Follower '${res.follower.name}' created successfully!`);
+					setIsFollowerModalOpen(false);
+					notifyFollowersUpdated();
+				}
+			}
+		} catch (err) {
+			setFollowerModalError(err.message || 'Operation failed. Please verify input.');
+		} finally {
+			setIsSubmittingFollower(false);
+		}
+	};
+
+	const handleConfirmDeleteFollower = async () => {
+		if (!deletingFollower) return;
+		setIsDeletingFollower(true);
+		try {
+			await api.deleteFollower(deletingFollower.id);
+			setFollowers((prev) => prev.filter((f) => f.id !== deletingFollower.id));
+			showToast(`Follower '${deletingFollower.name}' deleted successfully!`);
+			setDeletingFollower(null);
+			notifyFollowersUpdated();
+		} catch (err) {
+			showToast(err.message || 'Failed to delete follower', 'error');
+		} finally {
+			setIsDeletingFollower(false);
+		}
+	};
 
 	const handleNameChange = (val) => {
 		setFormData((prev) => ({ ...prev, name: val }));
@@ -934,18 +1097,52 @@ export default function Settings({
 		return filteredAccounts.slice(startIndex, endIndex);
 	}, [filteredAccounts, startIndex, endIndex]);
 
-	const getPageNumbers = () => {
-		if (totalPages <= 5) {
-			return Array.from({ length: totalPages }, (_, i) => i + 1);
+	const getPageNumbers = () => getPaginationRange(currentPage, totalPages);
+
+	// Followers filtering, metrics & pagination
+	const filteredFollowers = useMemo(() => {
+		const query = followerSearchQuery.toLowerCase().trim();
+		return followers.filter((f) => {
+			const matchesQuery =
+				!query ||
+				(f.name && f.name.toLowerCase().includes(query)) ||
+				(f.phone && f.phone.toLowerCase().includes(query));
+			const statusVal = (f.status || 'active').toLowerCase();
+			const matchesStatus =
+				followerStatusFilter === 'ALL' || statusVal === followerStatusFilter;
+			return matchesQuery && matchesStatus;
+		});
+	}, [followers, followerSearchQuery, followerStatusFilter]);
+
+	const followerStats = useMemo(() => {
+		const total = followers.length;
+		const active = followers.filter((f) => (f.status || 'active').toLowerCase() === 'active').length;
+		const inactive = followers.filter((f) => (f.status || 'active').toLowerCase() === 'inactive').length;
+		return { total, active, inactive };
+	}, [followers]);
+
+	const followerTotalItems = filteredFollowers.length;
+	const followerTotalPages = Math.max(1, Math.ceil(followerTotalItems / pageSize));
+
+	useEffect(() => {
+		setFollowerCurrentPage(1);
+	}, [followerSearchQuery, followerStatusFilter]);
+
+	useEffect(() => {
+		if (followerCurrentPage > followerTotalPages) {
+			setFollowerCurrentPage(followerTotalPages);
 		}
-		if (currentPage <= 3) {
-			return [1, 2, 3, 4, '...', totalPages];
-		}
-		if (currentPage >= totalPages - 2) {
-			return [1, '...', totalPages - 3, totalPages - 2, totalPages - 1, totalPages];
-		}
-		return [1, '...', currentPage - 1, currentPage, currentPage + 1, '...', totalPages];
-	};
+	}, [followerCurrentPage, followerTotalPages]);
+
+	const followerStartIndex = (followerCurrentPage - 1) * pageSize;
+	const followerEndIndex = Math.min(followerStartIndex + pageSize, followerTotalItems);
+
+	const paginatedFollowers = useMemo(
+		() => filteredFollowers.slice(followerStartIndex, followerEndIndex),
+		[filteredFollowers, followerStartIndex, followerEndIndex]
+	);
+
+	const followerPageNumbers = getPaginationRange(followerCurrentPage, followerTotalPages);
 
 	// Metrics
 	const stats = useMemo(() => {
@@ -993,6 +1190,8 @@ export default function Settings({
 							<h1 className="text-[24px] font-extrabold text-slate-900 tracking-tight leading-tight">
 								{activeTab === 'uncreated-loans'
 									? 'Uncreated Joint Loans'
+									: activeTab === 'followers'
+									? 'Followers Management'
 									: activeTab === 'sftp'
 									? 'SFTP Ingestion Settings'
 									: activeTab === 'tally'
@@ -1002,6 +1201,8 @@ export default function Settings({
 							<p className="text-[12px] text-slate-500 mt-0.5">
 								{activeTab === 'uncreated-loans'
 									? 'Audit 2026 Excel payment lists (green rows) across month folders to find facilities not yet in system'
+									: activeTab === 'followers'
+									? 'Create, edit, and manage followers and executives assigned to loan facilities'
 									: activeTab === 'sftp'
 									? 'Configure automated server file synchronization and schedule settings'
 									: activeTab === 'tally'
@@ -1020,6 +1221,14 @@ export default function Settings({
 						>
 							<span className="material-symbols-outlined text-[19px]">add</span>
 							<span>Add Account Name</span>
+						</button>
+					) : activeTab === 'followers' ? (
+						<button
+							onClick={handleOpenCreateFollower}
+							className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-primary-container hover:bg-primary text-on-primary font-bold text-[13.5px] shadow-sm hover:shadow active:scale-98 transition-all shrink-0 cursor-pointer"
+						>
+							<span className="material-symbols-outlined text-[19px]">person_add</span>
+							<span>Add Follower</span>
 						</button>
 					) : activeTab === 'sftp' ? (
 						<button
@@ -1075,6 +1284,30 @@ export default function Settings({
 				>
 					<span className="material-symbols-outlined text-[19px]">corporate_fare</span>
 					<span>Accounts</span>
+				</button>
+
+				<button
+					type="button"
+					onClick={() => setActiveTab('followers')}
+					className={`inline-flex items-center gap-2 px-4 py-2.5 text-[13.5px] font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
+						activeTab === 'followers'
+							? 'border-primary text-primary'
+							: 'border-transparent text-slate-500 hover:text-slate-800'
+					}`}
+				>
+					<span className="material-symbols-outlined text-[19px]">groups</span>
+					<span>Followers</span>
+					{followers.length > 0 && (
+						<span
+							className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+								activeTab === 'followers'
+									? 'bg-primary/15 text-primary'
+									: 'bg-slate-100 text-slate-600'
+							}`}
+						>
+							{followers.length}
+						</span>
+					)}
 				</button>
 
 				<button
@@ -1562,6 +1795,342 @@ export default function Settings({
 										type="button"
 										onClick={() => setCurrentPage(totalPages)}
 										disabled={currentPage === totalPages || totalItems === 0}
+										className="h-8 w-8 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 hover:bg-white border border-transparent hover:border-slate-200/80 disabled:opacity-30 disabled:pointer-events-none transition-all active:scale-95 cursor-pointer"
+										title="Last page"
+										aria-label="Last page"
+									>
+										<span className="material-symbols-outlined text-[18px]">last_page</span>
+									</button>
+								</div>
+							</div>
+						</div>
+					</div>
+				</>
+			)}
+
+			{/* Followers Management Tab */}
+			{activeTab === 'followers' && (
+				<>
+					{/* Stat Highlights Row */}
+					<div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+						<div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+							<div className="flex items-center justify-between text-slate-500 text-[12px] font-semibold">
+								<span>Total Followers</span>
+								<span className="material-symbols-outlined text-primary text-[20px]">groups</span>
+							</div>
+							<div className="mt-2 text-[26px] font-extrabold text-slate-900 tracking-tight">
+								{followerStats.total}
+							</div>
+							<div className="text-[11px] text-slate-400 mt-0.5">Saved in PostgreSQL</div>
+						</div>
+
+						<div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+							<div className="flex items-center justify-between text-slate-500 text-[12px] font-semibold">
+								<span>Active Followers</span>
+								<span className="material-symbols-outlined text-emerald-600 text-[20px]">check_circle</span>
+							</div>
+							<div className="mt-2 text-[26px] font-extrabold text-slate-900 tracking-tight">
+								{followerStats.active}
+							</div>
+							<div className="text-[11px] text-slate-400 mt-0.5">Available in loan creation</div>
+						</div>
+
+						<div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+							<div className="flex items-center justify-between text-slate-500 text-[12px] font-semibold">
+								<span>Inactive</span>
+								<span className="material-symbols-outlined text-slate-400 text-[20px]">pause_circle</span>
+							</div>
+							<div className="mt-2 text-[26px] font-extrabold text-slate-900 tracking-tight">
+								{followerStats.inactive}
+							</div>
+							<div className="text-[11px] text-slate-400 mt-0.5">Hidden from new selection</div>
+						</div>
+					</div>
+
+					{/* Main Card: Controls, Status Filters & Followers Table */}
+					<div className="bg-white rounded-3xl p-5 sm:p-6 shadow-sm ring-1 ring-slate-200/80 flex flex-col gap-5">
+						{/* Top Controls */}
+						<div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+							{/* Status Filter Pills on Left */}
+							<div className="flex items-center flex-wrap gap-2">
+								{[
+									{ id: 'ALL', label: 'All', count: followerStats.total },
+									{ id: 'active', label: 'Active', count: followerStats.active },
+									{ id: 'inactive', label: 'Inactive', count: followerStats.inactive },
+								].map((opt) => {
+									const isSelected = followerStatusFilter === opt.id;
+									return (
+										<button
+											key={opt.id}
+											type="button"
+											onClick={() => setFollowerStatusFilter(opt.id)}
+											className={`h-9 inline-flex items-center gap-2 px-3 rounded-xl border text-xs font-semibold transition-all cursor-pointer select-none ${
+												isSelected
+													? 'bg-primary/10 border-primary/30 text-primary font-bold shadow-2xs'
+													: 'bg-slate-50 hover:bg-slate-100/80 border-slate-200 text-slate-700 hover:text-slate-900 shadow-2xs'
+											}`}
+										>
+											{opt.id === 'active' && (
+												<span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" />
+											)}
+											{opt.id === 'inactive' && (
+												<span className="w-2 h-2 rounded-full bg-slate-400 inline-block" />
+											)}
+											<span>{opt.label}</span>
+											<span
+												className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+													isSelected ? 'bg-primary text-white' : 'bg-slate-200/70 text-slate-600'
+												}`}
+											>
+												{opt.count}
+											</span>
+										</button>
+									);
+								})}
+
+								{(followerStatusFilter !== 'ALL' || followerSearchQuery) && (
+									<button
+										type="button"
+										onClick={() => {
+											setFollowerStatusFilter('ALL');
+											setFollowerSearchQuery('');
+										}}
+										className="h-9 inline-flex items-center gap-1.5 px-3 rounded-xl border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 text-xs font-bold transition-all cursor-pointer shadow-2xs"
+									>
+										<span className="material-symbols-outlined text-[15px]">filter_list_off</span>
+										<span>Reset</span>
+									</button>
+								)}
+							</div>
+
+							{/* Search Input on Right */}
+							<div className="relative min-w-[200px] sm:w-72">
+								<span className="material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 text-[18px] text-slate-400">
+									search
+								</span>
+								<input
+									type="text"
+									value={followerSearchQuery}
+									onChange={(e) => setFollowerSearchQuery(e.target.value)}
+									placeholder="Search follower name or phone..."
+									className="w-full h-9 pl-8 pr-8 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:bg-white placeholder:text-slate-400 font-medium"
+								/>
+								{followerSearchQuery && (
+									<button
+										type="button"
+										onClick={() => setFollowerSearchQuery('')}
+										className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+									>
+										<span className="material-symbols-outlined text-[16px]">close</span>
+									</button>
+								)}
+							</div>
+						</div>
+
+						{/* Followers Table */}
+						<div className="overflow-x-auto rounded-2xl border border-slate-200 shadow-2xs">
+							<table className="w-full text-left border-collapse">
+								<thead>
+									<tr className="bg-slate-50/90 text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200">
+										<th className="py-3 px-4 text-center w-14 whitespace-nowrap">S.No</th>
+										<th className="py-3 px-4 whitespace-nowrap">Follower</th>
+										<th className="py-3 px-4 whitespace-nowrap">Status</th>
+										<th className="py-3 px-4 text-right whitespace-nowrap">Actions</th>
+									</tr>
+								</thead>
+								<tbody className="divide-y divide-slate-100 text-[13px] bg-white">
+									{isLoadingFollowers ? (
+										<TableLoader colSpan={5} text="Loading followers from database..." size="lg" />
+									) : filteredFollowers.length === 0 ? (
+										<tr>
+											<td colSpan="5" className="py-16 text-center">
+												<div className="max-w-sm mx-auto">
+													<div className="w-14 h-14 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">
+														<span className="material-symbols-outlined text-[28px]">person_search</span>
+													</div>
+													<h3 className="text-sm font-bold text-slate-800">
+														{followers.length === 0 ? 'No followers added yet' : 'No followers match your criteria'}
+													</h3>
+													<p className="text-xs text-slate-500 mt-1">
+														{followers.length === 0
+															? 'Add field followers or executives so they can be assigned to Joint Loans.'
+															: 'Try adjusting your search or status filter.'}
+													</p>
+													<div className="mt-4 flex items-center justify-center gap-2.5">
+														{(followerStatusFilter !== 'ALL' || followerSearchQuery) && (
+															<button
+																type="button"
+																onClick={() => {
+																	setFollowerStatusFilter('ALL');
+																	setFollowerSearchQuery('');
+																}}
+																className="text-xs font-bold text-primary hover:underline cursor-pointer"
+															>
+																Clear filters
+															</button>
+														)}
+														<button
+															type="button"
+															onClick={handleOpenCreateFollower}
+															className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary/10 text-primary font-bold text-xs hover:bg-primary/20 transition-all cursor-pointer"
+														>
+															<span className="material-symbols-outlined text-[15px]">person_add</span>
+															<span>Add Follower</span>
+														</button>
+													</div>
+												</div>
+											</td>
+										</tr>
+									) : (
+										paginatedFollowers.map((follower, index) => {
+											const isActive = (follower.status || 'active').toLowerCase() === 'active';
+											const initials = (follower.name || '?')
+												.trim()
+												.split(/\s+/)
+												.slice(0, 2)
+												.map((part) => part[0]?.toUpperCase() || '')
+												.join('');
+											return (
+												<tr
+													key={follower.id}
+													className="hover:bg-slate-50 transition-colors group"
+												>
+													<td className="py-3 px-4 text-center font-bold text-xs text-slate-500">
+														{followerStartIndex + index + 1}
+													</td>
+													<td className="py-3 px-4">
+														<div className="flex items-center gap-2.5">
+															<span className="font-bold text-slate-900 group-hover:text-primary transition-colors leading-tight">
+																{follower.name}
+															</span>
+														</div>
+													</td>
+													<td className="py-3 px-4 whitespace-nowrap">
+														{isActive ? (
+															<span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 ring-1 ring-emerald-300">
+																<span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+																Active
+															</span>
+														) : (
+															<span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600 ring-1 ring-slate-300">
+																<span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
+																Inactive
+															</span>
+														)}
+													</td>
+													<td className="py-3 px-4 text-right whitespace-nowrap">
+														<div className="flex items-center justify-end gap-1">
+															<button
+																type="button"
+																onClick={() => handleOpenEditFollower(follower)}
+																title="Edit Follower"
+																className="p-1.5 flex items-center justify-center rounded-lg text-slate-400 hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer"
+															>
+																<span className="material-symbols-outlined" style={{ fontSize: '18px' }}>edit</span>
+															</button>
+															<button
+																type="button"
+																onClick={() => setDeletingFollower(follower)}
+																title="Delete Follower"
+																className="p-1.5 flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-100 transition-colors cursor-pointer"
+															>
+																<span className="material-symbols-outlined" style={{ fontSize: '18px' }}>delete</span>
+															</button>
+														</div>
+													</td>
+												</tr>
+											);
+										})
+									)}
+								</tbody>
+							</table>
+
+							{/* Followers Pagination Footer */}
+							<div className="border-t border-slate-100 px-4 py-3 sm:px-5 sm:py-3.5 bg-slate-50/50 rounded-b-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600 select-none">
+								<div className="flex items-center gap-2 text-slate-500 font-medium text-center sm:text-left">
+									<span>
+										Showing{' '}
+										<span className="font-bold text-slate-900">
+											{followerTotalItems === 0 ? 0 : followerStartIndex + 1}
+										</span>{' '}
+										to <span className="font-bold text-slate-900">{followerEndIndex}</span> of{' '}
+										<span className="font-bold text-slate-900">{followerTotalItems}</span> followers
+									</span>
+									{followerTotalItems !== followers.length && (
+										<span className="text-[11px] font-semibold text-slate-400 bg-slate-100 px-2 py-0.5 rounded-full ring-1 ring-slate-200/70">
+											{followers.length} total
+										</span>
+									)}
+								</div>
+
+								<div className="flex items-center gap-1">
+									<button
+										type="button"
+										onClick={() => setFollowerCurrentPage(1)}
+										disabled={followerCurrentPage === 1}
+										className="h-8 w-8 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 hover:bg-white border border-transparent hover:border-slate-200/80 disabled:opacity-30 disabled:pointer-events-none transition-all active:scale-95 cursor-pointer"
+										title="First page"
+										aria-label="First page"
+									>
+										<span className="material-symbols-outlined text-[18px]">first_page</span>
+									</button>
+									<button
+										type="button"
+										onClick={() => setFollowerCurrentPage((p) => Math.max(1, p - 1))}
+										disabled={followerCurrentPage === 1}
+										className="h-8 w-8 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 hover:bg-white border border-transparent hover:border-slate-200/80 disabled:opacity-30 disabled:pointer-events-none transition-all active:scale-95 cursor-pointer"
+										title="Previous page"
+										aria-label="Previous page"
+									>
+										<span className="material-symbols-outlined text-[18px]">chevron_left</span>
+									</button>
+
+									<div className="flex items-center gap-1 mx-0.5">
+										{followerPageNumbers.map((page, pIdx) => {
+											if (page === '...') {
+												return (
+													<span
+														key={`f-ellipsis-${pIdx}`}
+														className="h-8 w-6 flex items-center justify-center text-slate-400 font-bold text-[12px]"
+													>
+														…
+													</span>
+												);
+											}
+											const isCurrent = page === followerCurrentPage;
+											return (
+												<button
+													key={page}
+													type="button"
+													onClick={() => setFollowerCurrentPage(page)}
+													aria-label={`Page ${page}`}
+													aria-current={isCurrent ? 'page' : undefined}
+													className={`h-8 min-w-[32px] px-2 flex items-center justify-center rounded-xl text-[12px] font-bold transition-all active:scale-95 cursor-pointer ${
+														isCurrent
+															? 'bg-primary text-white shadow-xs'
+															: 'text-slate-700 hover:text-slate-900 hover:bg-white'
+													}`}
+												>
+													{page}
+												</button>
+											);
+										})}
+									</div>
+
+									<button
+										type="button"
+										onClick={() => setFollowerCurrentPage((p) => Math.min(followerTotalPages, p + 1))}
+										disabled={followerCurrentPage === followerTotalPages || followerTotalItems === 0}
+										className="h-8 w-8 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 hover:bg-white border border-transparent hover:border-slate-200/80 disabled:opacity-30 disabled:pointer-events-none transition-all active:scale-95 cursor-pointer"
+										title="Next page"
+										aria-label="Next page"
+									>
+										<span className="material-symbols-outlined text-[18px]">chevron_right</span>
+									</button>
+									<button
+										type="button"
+										onClick={() => setFollowerCurrentPage(followerTotalPages)}
+										disabled={followerCurrentPage === followerTotalPages || followerTotalItems === 0}
 										className="h-8 w-8 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 hover:bg-white border border-transparent hover:border-slate-200/80 disabled:opacity-30 disabled:pointer-events-none transition-all active:scale-95 cursor-pointer"
 										title="Last page"
 										aria-label="Last page"
@@ -3235,6 +3804,196 @@ export default function Settings({
 									<span className="material-symbols-outlined text-[15px] animate-spin">
 										progress_activity
 									</span>
+								)}
+								<span>Confirm</span>
+							</button>
+						</div>
+					</div>
+				</div>,
+				document.body
+			)}
+
+			{/* Create / Edit Follower Modal (Portaled to document.body) */}
+			{isFollowerModalOpen && createPortal(
+				<div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-3 sm:p-5 overflow-y-auto">
+					<div className="relative bg-white rounded-3xl shadow-2xl border border-slate-200/90 w-full max-w-md max-h-[92vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200 my-auto">
+						{/* Modal Header */}
+						<div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-gradient-to-r from-slate-50/80 via-white to-white shrink-0">
+							<div className="flex items-center gap-3">
+								<div className="w-10 h-10 rounded-2xl bg-primary/10 text-primary flex items-center justify-center ring-1 ring-primary/20 shrink-0">
+									<span className="material-symbols-outlined text-[22px]">
+										{editingFollower ? 'edit_note' : 'person_add'}
+									</span>
+								</div>
+								<div>
+									<h3 className="font-extrabold text-[16.5px] text-slate-900 tracking-tight">
+										{editingFollower ? 'Edit Follower' : 'Create New Follower'}
+									</h3>
+									<p className="text-[11px] text-slate-400 font-medium">
+										Manage follower profile and availability for loan tracking.
+									</p>
+								</div>
+							</div>
+							<button
+								type="button"
+								onClick={() => !isSubmittingFollower && setIsFollowerModalOpen(false)}
+								className="h-8 w-8 flex items-center justify-center text-slate-400 hover:text-slate-600 rounded-xl hover:bg-slate-100 active:scale-95 transition-all cursor-pointer"
+							>
+								<span className="material-symbols-outlined" style={{ fontSize: '18px' }}>close</span>
+							</button>
+						</div>
+
+						<form onSubmit={handleSubmitFollower} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+							<div className="p-6 space-y-4 overflow-y-auto flex-1 overscroll-contain">
+								{followerModalError && (
+									<div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 text-[12px] font-semibold flex items-center gap-2">
+										<span className="material-symbols-outlined text-[16px]">error</span>
+										<span>{followerModalError}</span>
+									</div>
+								)}
+
+								{/* Follower Name */}
+								<div>
+									<label className="block text-[11.5px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+										Follower <span className="text-rose-500">*</span>
+									</label>
+									<div className="relative flex items-center">
+										<span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" style={{ fontSize: '18px' }}>
+											person
+										</span>
+										<input
+											type="text"
+											required
+											autoFocus
+											value={followerFormData.name}
+											onChange={(e) => setFollowerFormData({ ...followerFormData, name: e.target.value })}
+											placeholder="e.g. Ramesh Kumar"
+											className="w-full pl-9 pr-3.5 py-2.5 rounded-xl text-[12.5px] bg-slate-50 border border-slate-200/90 focus:bg-white focus:border-[#ff5c00] focus:ring-0 focus:outline-none outline-none transition-all text-slate-900 font-semibold placeholder:text-slate-400"
+										/>
+									</div>
+								</div>
+
+								{/* Active Status Switch */}
+								<div>
+									<div
+										onClick={() =>
+											setFollowerFormData({
+												...followerFormData,
+												status: followerFormData.status === 'active' ? 'inactive' : 'active',
+											})
+										}
+										className="flex items-center justify-between p-2.5 rounded-2xl bg-slate-50 border border-slate-200/90 cursor-pointer hover:bg-slate-100/70 transition-colors select-none"
+									>
+										<div className="flex items-center gap-3">
+											<div
+												className={`w-8 h-8 rounded-xl flex items-center justify-center transition-colors ${
+													followerFormData.status === 'active'
+														? 'bg-emerald-100 text-emerald-700'
+														: 'bg-slate-200 text-slate-500'
+												}`}
+											>
+												<span className="material-symbols-outlined" style={{fontSize: "18px"}}>
+													{followerFormData.status === 'active' ? 'check_circle' : 'pause_circle'}
+												</span>
+											</div>
+											<div>
+												<div className="text-[12.5px] font-bold text-slate-800 flex items-center gap-2">
+													<span>Status</span>
+													{followerFormData.status === 'active' ? (
+														<span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800">
+															Active
+														</span>
+													) : (
+														<span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-600">
+															Inactive
+														</span>
+													)}
+												</div>
+											</div>
+										</div>
+
+										<div
+											className={`w-11 h-6 rounded-full transition-colors relative flex items-center px-0.5 shrink-0 ${
+												followerFormData.status === 'active' ? 'bg-emerald-500' : 'bg-slate-300'
+											}`}
+										>
+											<div
+												className={`w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+													followerFormData.status === 'active' ? 'translate-x-5' : 'translate-x-0'
+												}`}
+											/>
+										</div>
+									</div>
+								</div>
+							</div>
+
+							{/* Modal Footer */}
+							<div className="px-6 py-4 border-t border-slate-100 bg-slate-50/70 flex items-center justify-end shrink-0">
+								<div className="flex items-center gap-2">
+									<button
+										type="button"
+										onClick={() => setIsFollowerModalOpen(false)}
+										disabled={isSubmittingFollower}
+										className="px-4 py-2.5 rounded-xl text-[13px] font-bold text-slate-600 hover:bg-slate-200/60 transition-colors cursor-pointer"
+									>
+										Cancel
+									</button>
+									<button
+										type="submit"
+										disabled={isSubmittingFollower}
+										className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary-container hover:bg-primary text-on-primary text-[13px] font-bold shadow-sm hover:shadow active:scale-98 transition-all disabled:opacity-50 cursor-pointer"
+									>
+										{isSubmittingFollower ? (
+											<span className="material-symbols-outlined text-[16px] animate-spin">progress_activity</span>
+										) : (
+											<span className="material-symbols-outlined text-[18px]">
+												{editingFollower ? 'save' : 'add'}
+											</span>
+										)}
+										<span>{editingFollower ? 'Save Changes' : 'Create Follower'}</span>
+									</button>
+								</div>
+							</div>
+						</form>
+					</div>
+				</div>,
+				document.body
+			)}
+
+			{/* Delete Follower Confirmation Modal (Portaled to document.body) */}
+			{deletingFollower && createPortal(
+				<div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 overflow-y-auto">
+					<div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md p-6 space-y-4 animate-in fade-in zoom-in-95 duration-200">
+						<div className="flex items-center gap-2">
+							<div className="w-10 h-10 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center">
+								<span className="material-symbols-outlined text-[28px]">warning</span>
+							</div>
+							<h3 className="text-slate-900 text-[20px] font-extrabold">Delete Follower?</h3>
+						</div>
+						<div>
+							<p className="text-[13px] text-slate-500 mt-1 leading-relaxed">
+								Are you sure you want to delete{' '}
+								<strong className="text-slate-800 font-bold">{deletingFollower.name}</strong>?
+								Existing loan records keeping this name will remain intact, but this follower will no longer appear in new selections.
+							</p>
+						</div>
+						<div className="pt-2 flex items-center justify-end gap-2.5">
+							<button
+								type="button"
+								onClick={() => setDeletingFollower(null)}
+								disabled={isDeletingFollower}
+								className="px-4 py-2 rounded-xl text-[13px] font-bold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+							>
+								Cancel
+							</button>
+							<button
+								type="button"
+								onClick={handleConfirmDeleteFollower}
+								disabled={isDeletingFollower}
+								className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[13px] font-bold shadow-xs active:scale-98 transition-all disabled:opacity-50 cursor-pointer"
+							>
+								{isDeletingFollower && (
+									<span className="material-symbols-outlined text-[15px] animate-spin">progress_activity</span>
 								)}
 								<span>Confirm</span>
 							</button>

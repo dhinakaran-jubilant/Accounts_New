@@ -1111,6 +1111,106 @@ def resolve_party_ledger_from_row(row):
     return particulars_str or str(part_val or '').strip() or details_str
 
 
+def _build_matchup_report_df(df1):
+    """
+    Builds the Matchup Report DataFrame from reconciled bank statement rows (df1)
+    with exact columns: Sl. No., Value Date, Description, Credit, Debit, Ledger, Value, Diff.
+    """
+    cols = ['Sl. No.', 'Value Date', 'Description', 'Credit', 'Debit', 'Ledger', 'Value', 'Diff']
+    if df1 is None or df1.empty:
+        return pd.DataFrame(columns=cols)
+
+    sl_col = next((c for c in df1.columns if is_sl_no_cell(c)), None)
+    if sl_col is not None:
+        sl_series = df1[sl_col].copy()
+        # Fill any missing serial numbers with 1-based position
+        if sl_series.isna().all():
+            sl_series = pd.Series(range(1, len(df1) + 1), index=df1.index)
+    else:
+        sl_series = pd.Series(range(1, len(df1) + 1), index=df1.index)
+
+    desc_series = df1['Original_Description'] if 'Original_Description' in df1.columns else df1.get('Description', '')
+
+    df_report = pd.DataFrame({
+        'Sl. No.': sl_series,
+        'Value Date': df1['Value Date'] if 'Value Date' in df1.columns else '',
+        'Description': desc_series,
+        'Credit': df1['Credit'] if 'Credit' in df1.columns else None,
+        'Debit': df1['Debit'] if 'Debit' in df1.columns else None,
+        'Ledger': df1['Ledger'] if 'Ledger' in df1.columns else None,
+        'Value': df1['Value'] if 'Value' in df1.columns else None,
+        'Diff': df1['Diff'] if 'Diff' in df1.columns else None,
+    }, index=df1.index)
+
+    for text_col in ['Value Date', 'Description', 'Ledger']:
+        df_report[text_col] = df_report[text_col].where(df_report[text_col].notna(), '')
+        df_report[text_col] = df_report[text_col].astype(str).replace({'nan': '', 'None': '', 'NaN': '', '<NA>': ''})
+
+    return df_report[cols]
+
+
+def _style_workbook_file(file_path, rtn_highlight_rows=None, highlight_specs=None):
+    """
+    Applies thin borders, blank cheque-cell cleanup, auto-fitted column widths,
+    and optional yellow highlighting for RTN/REJECT rows on target columns.
+    """
+    wb = openpyxl.load_workbook(file_path)
+    thin_border = Border(
+        left=Side(style='thin', color='000000'),
+        right=Side(style='thin', color='000000'),
+        top=Side(style='thin', color='000000'),
+        bottom=Side(style='thin', color='000000')
+    )
+
+    for sheet_name in wb.sheetnames:
+        ws = wb[sheet_name]
+        cheque_col_indices = []
+        for c_idx in range(1, ws.max_column + 1):
+            hdr = ws.cell(row=1, column=c_idx).value
+            if hdr and str(hdr).strip().lower() in ('cheque no', 'cheque date', 'chk date'):
+                cheque_col_indices.append(c_idx)
+
+        if ws.max_row >= 1 and ws.max_column >= 1:
+            for row in ws.iter_rows(min_row=1, max_row=ws.max_row, min_col=1, max_col=ws.max_column):
+                for cell in row:
+                    cell.border = thin_border
+                    if cell.row > 1 and cell.column in cheque_col_indices:
+                        if cell.value is None or str(cell.value).strip().lower() in ('nan', 'none'):
+                            cell.value = ''
+
+        for col in ws.columns:
+            max_len = 0
+            col_letter = get_column_letter(col[0].column)
+            for cell in col:
+                if cell.value is not None:
+                    val_str = str(cell.value)
+                    for line in val_str.split('\n'):
+                        if len(line) > max_len:
+                            max_len = len(line)
+            ws.column_dimensions[col_letter].width = max(max_len, 10)
+
+    if rtn_highlight_rows and highlight_specs:
+        highlight_fill = PatternFill(start_color="FFFF00", end_color="FFFF00", fill_type="solid")
+        for sheet_name, df_sheet, target_acc_col in highlight_specs:
+            if sheet_name in wb.sheetnames and not df_sheet.empty:
+                ws = wb[sheet_name]
+                account_col_idx = None
+                for col in range(1, ws.max_column + 1):
+                    val = ws.cell(row=1, column=col).value
+                    if val and str(val).strip().lower() == target_acc_col.lower():
+                        account_col_idx = col
+                        break
+
+                if account_col_idx is not None:
+                    for r_idx in rtn_highlight_rows:
+                        if r_idx in df_sheet.index:
+                            row_pos = df_sheet.index.get_loc(r_idx)
+                            excel_row = row_pos + 2  # +1 for 1-based, +1 for header
+                            ws.cell(row=excel_row, column=account_col_idx).fill = highlight_fill
+
+    wb.save(file_path)
+
+
 def process_files(bank_path, cloud_path, output_folder=None, payment_no_start=1, receipt_no_start=1):
     """
     Processes the bank statement and cloud file to identify matches using a multi-round reconciliation engine.
@@ -2028,69 +2128,33 @@ def process_files(bank_path, cloud_path, output_folder=None, payment_no_start=1,
 
         # Apply borders, full column widths, and highlight color to Ledger account cells
         try:
-            wb = openpyxl.load_workbook(output_file_path)
-            thin_border = Border(
-                left=Side(style='thin', color='000000'),
-                right=Side(style='thin', color='000000'),
-                top=Side(style='thin', color='000000'),
-                bottom=Side(style='thin', color='000000')
-            )
-
-            # 1. Apply thin borders and full column width across all sheets, ensuring empty string for blank cheque cells
-            for sheet_name in wb.sheetnames:
-                ws = wb[sheet_name]
-                cheque_col_indices = []
-                for c_idx in range(1, ws.max_column + 1):
-                    hdr = ws.cell(row=1, column=c_idx).value
-                    if hdr and str(hdr).strip().lower() in ('cheque no', 'cheque date', 'chk date'):
-                        cheque_col_indices.append(c_idx)
-
-                if ws.max_row >= 1 and ws.max_column >= 1:
-                    for row in ws.iter_rows(min_row=1, max_row=ws.max_row, min_col=1, max_col=ws.max_column):
-                        for cell in row:
-                            cell.border = thin_border
-                            if cell.row > 1 and cell.column in cheque_col_indices:
-                                if cell.value is None or str(cell.value).strip().lower() in ('nan', 'none'):
-                                    cell.value = ''
-
-                # Auto-fit full column width
-                for col in ws.columns:
-                    max_len = 0
-                    col_letter = get_column_letter(col[0].column)
-                    for cell in col:
-                        if cell.value is not None:
-                            val_str = str(cell.value)
-                            for line in val_str.split('\n'):
-                                if len(line) > max_len:
-                                    max_len = len(line)
-                    ws.column_dimensions[col_letter].width = max(max_len, 10)
-
-            # 2. Apply background color to Debit Account (Payment) and Credit Account (Receipt) cells for returned entries (RTN / IDBI REJECT) and matching clearing rows
-            if rtn_highlight_rows:
-                highlight_fill = PatternFill(start_color="FFFF00", end_color="FFFF00", fill_type="solid")
-                for sheet_name, df_sheet, target_acc_col in [
+            _style_workbook_file(
+                output_file_path,
+                rtn_highlight_rows=rtn_highlight_rows,
+                highlight_specs=[
                     ('Payment', df_payment, 'Debit Account'),
-                    ('Receipt', df_receipt, 'Credit Account')
-                ]:
-                    if sheet_name in wb.sheetnames and not df_sheet.empty:
-                        ws = wb[sheet_name]
-                        account_col_idx = None
-                        for col in range(1, ws.max_column + 1):
-                            val = ws.cell(row=1, column=col).value
-                            if val and str(val).strip().lower() == target_acc_col.lower():
-                                account_col_idx = col
-                                break
-
-                        if account_col_idx is not None:
-                            for r_idx in rtn_highlight_rows:
-                                if r_idx in df_sheet.index:
-                                    row_pos = df_sheet.index.get_loc(r_idx)
-                                    excel_row = row_pos + 2  # +1 for 1-based, +1 for header
-                                    ws.cell(row=excel_row, column=account_col_idx).fill = highlight_fill
-
-            wb.save(output_file_path)
+                    ('Receipt', df_receipt, 'Credit Account'),
+                ],
+            )
         except Exception as style_err:
             print(f"Warning: Failed to apply styling/borders to Matched_Cheques.xlsx: {style_err}")
+
+        # Generate Matchup Report (Bank Statement with Sl. No., Value Date, Description, Credit, Debit, Ledger, Value, Diff)
+        df_matchup_report = _build_matchup_report_df(df1)
+        matchup_report_path = os.path.join(output_folder, 'Matchup_Report.xlsx')
+        with pd.ExcelWriter(matchup_report_path, engine='openpyxl') as writer:
+            df_matchup_report.to_excel(writer, sheet_name='Matchup Report', index=False, na_rep='')
+
+        try:
+            _style_workbook_file(
+                matchup_report_path,
+                rtn_highlight_rows=rtn_highlight_rows,
+                highlight_specs=[
+                    ('Matchup Report', df_matchup_report, 'Ledger'),
+                ],
+            )
+        except Exception as style_err:
+            print(f"Warning: Failed to apply styling/borders to Matchup_Report.xlsx: {style_err}")
 
         # Calculate metrics for Google Sheet / Dashboard
         total_entries = len(df1)
@@ -2227,10 +2291,12 @@ def generate_matchup_excel(df_matched, df_discrepancies, df_only1, df_only2, sum
     return output
 
 
-def reconcile_uploaded_files(file1, file2, match_key=None, tolerance=0.01, output_folder=None, payment_no_start=1, receipt_no_start=1):
+def reconcile_uploaded_files(file1, file2, match_key=None, tolerance=0.01, output_folder=None, payment_no_start=1, receipt_no_start=1, report_type='contra'):
     """
-    Executes the 5-round reconciliation engine on two uploaded files and returns:
-    (excel_io, summary, 'Matched_Cheques.xlsx', df_bank, df_cloud)
+    Executes the reconciliation engine on two uploaded files.
+    - report_type='contra' (default): returns (excel_io, summary, 'Matched_Cheques.xlsx', df_result, None)
+    - report_type='matchup': returns (excel_io, summary, 'Matchup_Report.xlsx', df_result, None)
+    - report_type='both': returns ({'contra': contra_path, 'matchup': matchup_path}, summary, None, None, None)
     """
     if output_folder is None:
         output_folder = tempfile.gettempdir()
@@ -2253,12 +2319,7 @@ def reconcile_uploaded_files(file1, file2, match_key=None, tolerance=0.01, outpu
         path_bank, path_cloud, output_folder,
         payment_no_start=payment_no_start, receipt_no_start=receipt_no_start
     )
-
-    # Read output file into in-memory BytesIO
-    with open(output_path, 'rb') as f:
-        excel_bytes = f.read()
-    excel_io = io.BytesIO(excel_bytes)
-    excel_io.seek(0)
+    matchup_path = os.path.join(output_folder, 'Matchup_Report.xlsx')
 
     summary = {
         'file1_rows': total_entries,
@@ -2272,10 +2333,23 @@ def reconcile_uploaded_files(file1, file2, match_key=None, tolerance=0.01, outpu
         'remaining': remaining
     }
 
+    norm_type = (report_type or 'contra').strip().lower()
+    if norm_type == 'both':
+        return {'contra': output_path, 'matchup': matchup_path}, summary, None, None, None
+
+    selected_path = matchup_path if norm_type == 'matchup' else output_path
+    selected_name = 'Matchup_Report.xlsx' if norm_type == 'matchup' else 'Matched_Cheques.xlsx'
+
+    # Read selected output file into in-memory BytesIO
+    with open(selected_path, 'rb') as f:
+        excel_bytes = f.read()
+    excel_io = io.BytesIO(excel_bytes)
+    excel_io.seek(0)
+
     try:
         dict_dfs = pd.read_excel(io.BytesIO(excel_bytes), sheet_name=None, engine='openpyxl')
         df_result = pd.concat(dict_dfs.values(), ignore_index=True) if dict_dfs else pd.DataFrame()
     except Exception:
         df_result = pd.DataFrame()
 
-    return excel_io, summary, 'Matched_Cheques.xlsx', df_result, None
+    return excel_io, summary, selected_name, df_result, None

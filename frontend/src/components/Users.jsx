@@ -16,6 +16,7 @@ import { doesLoanMatchPrimaryAccount, doesLoanMatchSecondaryAccount, formatIndia
 export const AVAILABLE_MENUS = [
 	{ id: 'dashboard', label: 'Dashboard', icon: 'widgets' },
 	{ id: 'joint-loan', label: 'Joint Loan', icon: 'handshake' },
+	{ id: 'joint-loan-st', label: 'Joint Loan (ST)', icon: 'print_portrait_short' },
 	{ id: 'short-loan', label: 'Short Loan', icon: 'payments' },
 	{ id: 'matchup', label: 'Matchup', icon: 'compare_arrows' },
 	{ id: 'sync', label: 'Sync', icon: 'cloud_sync' },
@@ -1374,6 +1375,12 @@ const MENU_METADATA = {
 		category: 'Lending Operations',
 		description: 'Co-lending loan application, repayment schedules, split calculations & approvals.',
 	},
+	'joint-loan-st': {
+		label: 'Joint Loan (ST)',
+		icon: 'print_portrait_short',
+		category: 'Lending Operations',
+		description: 'Short-term joint loan management, repayment schedules, and facility servicing.',
+	},
 	'short-loan': {
 		label: 'Short Loan',
 		icon: 'payments',
@@ -2206,7 +2213,7 @@ export default function Users({ searchQuery: propSearchQuery = '' }) {
 		password: '',
 		email: '',
 		mobile: '',
-		allowed_menus: ['dashboard', 'joint-loan', 'short-loan', 'matchup', 'sync', 'requests', 'users', 'settings'],
+		allowed_menus: ['dashboard', 'joint-loan', 'joint-loan-st', 'short-loan', 'matchup', 'sync', 'requests', 'users', 'settings'],
 		permissions: { primary: [], secondary: [] },
 		changePassword: false,
 	});
@@ -2394,7 +2401,7 @@ export default function Users({ searchQuery: propSearchQuery = '' }) {
 			role: 'user',
 			status: 'active',
 			password: '',
-			allowed_menus: ['dashboard', 'joint-loan', 'short-loan', 'matchup', 'sync', 'requests', 'users', 'settings'],
+			allowed_menus: ['dashboard', 'joint-loan', 'joint-loan-st', 'short-loan', 'matchup', 'sync', 'requests', 'users', 'settings'],
 			permissions: {
 				primary: [],
 				secondary: [],

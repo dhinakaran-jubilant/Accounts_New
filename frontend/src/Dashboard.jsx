@@ -22,6 +22,7 @@ import SyncedLoansModal from './components/dashboard/SyncedLoansModal';
 import PendingFromPrimaryBreakdown from './components/dashboard/PendingFromPrimaryBreakdown';
 import OverdueAgingBuckets from './components/dashboard/OverdueAgingBuckets';
 import JointLoan from './components/JointLoan';
+import JointLoanST from './components/JointLoanST';
 import Settings from './components/Settings';
 import Users from './components/Users';
 import Matchup from './components/Matchup';
@@ -46,7 +47,7 @@ export default function Dashboard({ currentUser, onLogout }) {
 	const allowedMenus = useMemo(() => {
 		const isSuperOrAdmin = ['admin', 'super admin'].includes((currentUser?.role || '').toLowerCase());
 		if (!currentUser || isSuperOrAdmin) {
-			return ['dashboard', 'joint-loan', 'short-loan', 'matchup', 'sync', 'requests', 'users', 'settings'];
+			return ['dashboard', 'joint-loan', 'joint-loan-st', 'short-loan', 'matchup', 'sync', 'requests', 'users', 'settings'];
 		}
 		let menus = currentUser.allowed_menus;
 		if (typeof menus === 'string') {
@@ -118,6 +119,7 @@ export default function Dashboard({ currentUser, onLogout }) {
 	}, [allowedMenus]);
 
 	const [jointLoanNavKey, setJointLoanNavKey] = useState(0);
+	const [jointLoanStNavKey, setJointLoanStNavKey] = useState(0);
 
 	// Update browser URL and activeNav when menu item is selected
 	const handleSelectMenuItem = (id) => {
@@ -125,6 +127,9 @@ export default function Dashboard({ currentUser, onLogout }) {
 		if (id === 'joint-loan') {
 			setJointLoanNavKey((k) => k + 1);
 			window.dispatchEvent(new CustomEvent('reset-joint-loan-view'));
+		} else if (id === 'joint-loan-st') {
+			setJointLoanStNavKey((k) => k + 1);
+			window.dispatchEvent(new CustomEvent('reset-joint-loan-st-view'));
 		}
 		setActiveNav(id);
 		setIsSidebarOpen(false);
@@ -872,6 +877,12 @@ export default function Dashboard({ currentUser, onLogout }) {
 							currentUser={currentUser}
 							resetViewTrigger={jointLoanNavKey}
 						/>
+					) : activeNav === 'joint-loan-st' ? (
+						<JointLoanST
+							searchQuery={searchQuery}
+							currentUser={currentUser}
+							resetViewTrigger={jointLoanStNavKey}
+						/>
 					) : activeNav === 'settings' ? (
 						<Settings
 							searchQuery={searchQuery}
@@ -1112,7 +1123,9 @@ export default function Dashboard({ currentUser, onLogout }) {
 							<div className="w-12 h-12 rounded-xl bg-primary/10 text-primary flex items-center justify-center mx-auto mb-3">
 								<span className="material-symbols-outlined text-[24px]">construction</span>
 							</div>
-							<h3 className="text-[16px] font-bold text-slate-900 capitalize">{activeNav.replace('-', ' ')}</h3>
+							<h3 className="text-[16px] font-bold text-slate-900 capitalize">
+								{activeNav.replace(/-/g, ' ')}
+							</h3>
 							<p className="text-[13px] text-slate-500 mt-1">
 								This module is currently active in your permissions and ready for servicing.
 							</p>

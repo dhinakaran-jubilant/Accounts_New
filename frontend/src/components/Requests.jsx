@@ -126,7 +126,8 @@ export const didUserCreateLoan = (loan, user, accountObjects = []) => {
 // Helper to get a stable unique key for a loan
 export const getLoanUniqueId = (loan) => {
 	if (!loan) return '';
-	return String(loan.db_id ?? loan.id ?? loan.loan_ref_id ?? '');
+	const rawId = String(loan.db_id ?? loan.id ?? loan.loan_ref_id ?? '');
+	return loan.is_st ? `st_${rawId}` : rawId;
 };
 
 // Helper to determine if a loan was approved by the logged-in user (as secondary manager or admin)
@@ -1782,14 +1783,21 @@ export default function Requests({
 	const loadData = useCallback(async (silent = false) => {
 		try {
 			if (!silent) setIsLoading(true);
-			const [loansRes, accsRes, usersRes] = await Promise.allSettled([
+			const [loansRes, stLoansRes, accsRes, usersRes] = await Promise.allSettled([
 				api.getJointLoans(),
+				api.getJointLoansST(),
 				api.getAccountNames(),
 				api.getUsers(),
 			]);
 
-			if (loansRes.status === 'fulfilled' && Array.isArray(loansRes.value)) {
-				setLoans(loansRes.value);
+			const regularLoans =
+				loansRes.status === 'fulfilled' && Array.isArray(loansRes.value) ? loansRes.value : [];
+			const stLoans =
+				stLoansRes.status === 'fulfilled' && Array.isArray(stLoansRes.value)
+					? stLoansRes.value.map((l) => ({ ...l, is_st: true }))
+					: [];
+			if (loansRes.status === 'fulfilled' || stLoansRes.status === 'fulfilled') {
+				setLoans([...regularLoans, ...stLoans]);
 			}
 			if (accsRes.status === 'fulfilled' && Array.isArray(accsRes.value)) {
 				setAvailableAccountObjects(accsRes.value);
@@ -2389,18 +2397,25 @@ export default function Requests({
 		const verifiedLabel = `${mgrName}${mgrCode ? ` (${mgrCode})` : ''}`;
 
 		const loanIdentifier = loan?.db_id || loan?.id;
+		const loanKey = getLoanUniqueId(loan);
 
 		try {
-			await api.approveJointLoanSecondary(loanIdentifier, {
-				userName: mgrName,
-				userCode: mgrCode,
-				accountName: mgrAccount,
-			});
+			await (loan?.is_st
+				? api.approveJointLoanSTSecondary(loanIdentifier, {
+						userName: mgrName,
+						userCode: mgrCode,
+						accountName: mgrAccount,
+				  })
+				: api.approveJointLoanSecondary(loanIdentifier, {
+						userName: mgrName,
+						userCode: mgrCode,
+						accountName: mgrAccount,
+				  }));
 
 			// Update in local state
 			setLoans((prev) =>
 				prev.map((l) => {
-					if (l.id === loan.id || l.db_id === loan.db_id) {
+					if (getLoanUniqueId(l) === loanKey) {
 						return {
 							...l,
 							verified_by: verifiedLabel,
@@ -2414,7 +2429,7 @@ export default function Requests({
 				})
 			);
 
-			if (selectedLoan && (selectedLoan.id === loan.id || selectedLoan.db_id === loan.db_id)) {
+			if (selectedLoan && getLoanUniqueId(selectedLoan) === loanKey) {
 				setSelectedLoan(null);
 			}
 			setSelectedLoanIds((prev) => prev.filter((id) => id !== getLoanUniqueId(loan)));
@@ -2446,17 +2461,23 @@ export default function Requests({
 		const adminName = currentUser?.name || 'Administrator';
 		const adminCode = currentUser?.employee_code || '';
 		const loanIdentifier = loan?.db_id || loan?.id;
+		const loanKey = getLoanUniqueId(loan);
 
 		try {
-			await api.approveJointLoanAdmin(loanIdentifier, {
-				userName: adminName,
-				userCode: adminCode,
-			});
+			await (loan?.is_st
+				? api.approveJointLoanSTAdmin(loanIdentifier, {
+						userName: adminName,
+						userCode: adminCode,
+				  })
+				: api.approveJointLoanAdmin(loanIdentifier, {
+						userName: adminName,
+						userCode: adminCode,
+				  }));
 
 			// Update in local state
 			setLoans((prev) =>
 				prev.map((l) => {
-					if (l.id === loan.id || l.db_id === loan.db_id) {
+					if (getLoanUniqueId(l) === loanKey) {
 						return {
 							...l,
 							status: 'Active',
@@ -2472,7 +2493,7 @@ export default function Requests({
 				})
 			);
 
-			if (selectedLoan && (selectedLoan.id === loan.id || selectedLoan.db_id === loan.db_id)) {
+			if (selectedLoan && getLoanUniqueId(selectedLoan) === loanKey) {
 				setSelectedLoan(null);
 			}
 			setSelectedLoanIds((prev) => prev.filter((id) => id !== getLoanUniqueId(loan)));
@@ -2512,20 +2533,28 @@ export default function Requests({
 		const reviewerCode = currentUser?.employee_code || '';
 		const reviewerRole = isAdmin ? 'admin' : 'manager';
 		const loanIdentifier = loanToReject?.db_id || loanToReject?.id;
+		const loanKey = getLoanUniqueId(loanToReject);
 		const reason = rejectReason.trim() || 'Terms not accepted during verification.';
 
 		try {
-			await api.rejectJointLoan(loanIdentifier, {
-				reason,
-				userName: reviewerName,
-				userCode: reviewerCode,
-				userRole: reviewerRole,
-			});
+			await (loanToReject?.is_st
+				? api.rejectJointLoanST(loanIdentifier, {
+						reason,
+						userName: reviewerName,
+						userCode: reviewerCode,
+						userRole: reviewerRole,
+				  })
+				: api.rejectJointLoan(loanIdentifier, {
+						reason,
+						userName: reviewerName,
+						userCode: reviewerCode,
+						userRole: reviewerRole,
+				  }));
 
 			// Update local state
 			setLoans((prev) =>
 				prev.map((l) => {
-					if (l.id === loanToReject.id || l.db_id === loanToReject.db_id) {
+					if (getLoanUniqueId(l) === loanKey) {
 						return {
 							...l,
 							status: 'Rejected',
@@ -2585,11 +2614,17 @@ export default function Requests({
 					const mgrAccount = secAccounts[0] || 'Secondary Account';
 					const verifiedLabel = `${mgrName}${mgrCode ? ` (${mgrCode})` : ''}`;
 
-					await api.approveJointLoanSecondary(loanIdentifier, {
-						userName: mgrName,
-						userCode: mgrCode,
-						accountName: mgrAccount,
-					});
+					await (loan?.is_st
+						? api.approveJointLoanSTSecondary(loanIdentifier, {
+								userName: mgrName,
+								userCode: mgrCode,
+								accountName: mgrAccount,
+						  })
+						: api.approveJointLoanSecondary(loanIdentifier, {
+								userName: mgrName,
+								userCode: mgrCode,
+								accountName: mgrAccount,
+						  }));
 
 					updatedLoansMap[loanKey] = {
 						...loan,
@@ -2601,10 +2636,15 @@ export default function Requests({
 					};
 					successCount++;
 				} else if (meta.canApproveAdmin) {
-					await api.approveJointLoanAdmin(loanIdentifier, {
-						userName: adminName,
-						userCode: adminCode,
-					});
+					await (loan?.is_st
+						? api.approveJointLoanSTAdmin(loanIdentifier, {
+								userName: adminName,
+								userCode: adminCode,
+						  })
+						: api.approveJointLoanAdmin(loanIdentifier, {
+								userName: adminName,
+								userCode: adminCode,
+						  }));
 
 					updatedLoansMap[loanKey] = {
 						...loan,
@@ -2681,12 +2721,19 @@ export default function Requests({
 			const loanKey = getLoanUniqueId(loan);
 
 			try {
-				await api.rejectJointLoan(loanIdentifier, {
-					reason,
-					userName: reviewerName,
-					userCode: reviewerCode,
-					userRole: reviewerRole,
-				});
+				await (loan?.is_st
+					? api.rejectJointLoanST(loanIdentifier, {
+							reason,
+							userName: reviewerName,
+							userCode: reviewerCode,
+							userRole: reviewerRole,
+					  })
+					: api.rejectJointLoan(loanIdentifier, {
+							reason,
+							userName: reviewerName,
+							userCode: reviewerCode,
+							userRole: reviewerRole,
+					  }));
 
 				updatedLoansMap[loanKey] = {
 					...loan,
@@ -3985,9 +4032,16 @@ export default function Requests({
 
 											{/* Loan ID */}
 											<td className="py-3 px-4 whitespace-nowrap">
-												<span className="font-mono text-[11px] font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200">
-													{loanId}
-												</span>
+												<div className="inline-flex items-center gap-1.5">
+													<span className="font-mono text-[11px] font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200">
+														{loanId}
+													</span>
+													{loan.is_st && (
+														<span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+															ST
+														</span>
+													)}
+												</div>
 											</td>
 
 											{/* Client Name */}

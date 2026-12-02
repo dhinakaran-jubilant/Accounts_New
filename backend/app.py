@@ -66,7 +66,7 @@ import psycopg2
 
 from psycopg2.extensions import ISOLATION_LEVEL_AUTOCOMMIT
 
-from models import db, Loan, RemainingAccount, RepaymentSchedule, User, Notification, ShortLoan, AccountName, TallyPayout
+from models import db, Loan, RemainingAccount, RepaymentSchedule, User, Notification, ShortLoan, AccountName, Follower, TallyPayout, JointLoanST, JointLoanSTSecondary, JointLoanSTPayment, JointLoanSTPayout
 
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -170,6 +170,20 @@ with app.app_context():
 
                 conn.execute(db.text("ALTER TABLE repayment_schedule ADD COLUMN IF NOT EXISTS payout_requested_role VARCHAR(50);"))
 
+                conn.execute(db.text("ALTER TABLE joint_loans_st ADD COLUMN IF NOT EXISTS follower VARCHAR(120);"))
+
+                conn.execute(db.text("ALTER TABLE joint_loans_st ADD COLUMN IF NOT EXISTS tenure_days INTEGER;"))
+
+                conn.execute(db.text("ALTER TABLE joint_loan_st_payments ADD COLUMN IF NOT EXISTS primary_principal_paid FLOAT;"))
+
+                conn.execute(db.text("ALTER TABLE joint_loan_st_payments ADD COLUMN IF NOT EXISTS secondary_principal_breakdown TEXT;"))
+
+                conn.execute(db.text("ALTER TABLE joint_loan_st_payments ADD COLUMN IF NOT EXISTS primary_interest_paid FLOAT;"))
+
+                conn.execute(db.text("ALTER TABLE joint_loan_st_payments ADD COLUMN IF NOT EXISTS secondary_interest_breakdown TEXT;"))
+
+                conn.execute(db.text("ALTER TABLE joint_loan_st_payments ADD COLUMN IF NOT EXISTS tds_amount FLOAT DEFAULT 0;"))
+
                 conn.execute(db.text("ALTER TABLE remaining_accounts DROP CONSTRAINT IF EXISTS remaining_accounts_loan_id_fkey;"))
 
                 conn.execute(db.text("ALTER TABLE remaining_accounts ADD CONSTRAINT remaining_accounts_loan_id_fkey FOREIGN KEY (loan_id) REFERENCES loans(id) ON DELETE CASCADE;"))
@@ -214,7 +228,7 @@ with app.app_context():
 
                 permissions=json.dumps({"primary": [], "secondary": [], "isAdmin": True}),
 
-                allowed_menus=json.dumps(['dashboard', 'joint-loan', 'short-loan', 'matchup', 'sync', 'requests', 'users', 'settings']),
+                allowed_menus=json.dumps(['dashboard', 'joint-loan', 'joint-loan-st', 'short-loan', 'matchup', 'sync', 'requests', 'users', 'settings']),
 
                 security_question=None,
 
@@ -5307,6 +5321,127 @@ def delete_account_name(acc_id):
 
 
 # ------------------------------------------------------------------
+# Followers Management CRUD Endpoints
+# ------------------------------------------------------------------
+def serialize_follower(f):
+    """Serialize Follower model to JSON dictionary."""
+    return {
+        'id': f.id,
+        'name': f.name,
+        'phone': f.phone or '',
+        'status': (f.status or 'active').lower(),
+        'created_at': f.created_at or '',
+    }
+
+
+@app.route('/api/followers', methods=['GET'])
+def get_followers():
+    try:
+        items = Follower.query.order_by(db.func.lower(Follower.name).asc(), Follower.id.asc()).all()
+        return jsonify([serialize_follower(f) for f in items])
+    except Exception as e:
+        app.logger.warning(f"Failed to query followers: {e}")
+        return jsonify([])
+
+
+@app.route('/api/followers', methods=['POST'])
+def create_follower():
+    payload = request.get_json(force=True, silent=True) or {}
+    name = (payload.get('name') or '').strip()
+    phone = (payload.get('phone') or '').strip() or None
+    status = (payload.get('status') or 'active').strip().lower()
+    if status not in ('active', 'inactive'):
+        status = 'active'
+
+    if not name:
+        return jsonify({'error': 'Follower name is required'}), 400
+
+    existing = Follower.query.filter(db.func.lower(Follower.name) == name.lower()).first()
+    if existing:
+        return jsonify({'error': f"Follower '{existing.name}' already exists"}), 400
+
+    try:
+        new_follower = Follower(
+            name=name,
+            phone=phone,
+            status=status,
+            created_at=datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        )
+        db.session.add(new_follower)
+        db.session.commit()
+        return jsonify({
+            'success': True,
+            'follower': serialize_follower(new_follower),
+        }), 201
+    except Exception as e:
+        db.session.rollback()
+        app.logger.error(f"Error creating follower: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/followers/<int:follower_id>', methods=['PUT'])
+def update_follower(follower_id):
+    payload = request.get_json(force=True, silent=True) or {}
+    follower = Follower.query.get(follower_id)
+    if not follower:
+        return jsonify({'error': 'Follower not found'}), 404
+
+    if 'name' in payload:
+        name = (payload.get('name') or '').strip()
+        if not name:
+            return jsonify({'error': 'Follower name cannot be empty'}), 400
+        conflict = Follower.query.filter(
+            db.func.lower(Follower.name) == name.lower(),
+            Follower.id != follower_id
+        ).first()
+        if conflict:
+            return jsonify({'error': f"Follower '{conflict.name}' already exists"}), 400
+        follower.name = name
+
+    if 'phone' in payload:
+        follower.phone = (payload.get('phone') or '').strip() or None
+
+    if 'status' in payload:
+        status = (payload.get('status') or 'active').strip().lower()
+        follower.status = status if status in ('active', 'inactive') else 'active'
+
+    try:
+        db.session.commit()
+        return jsonify({
+            'success': True,
+            'follower': serialize_follower(follower),
+        })
+    except Exception as e:
+        db.session.rollback()
+        app.logger.error(f"Error updating follower {follower_id}: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/followers/<int:follower_id>', methods=['DELETE'])
+def delete_follower(follower_id):
+    follower = Follower.query.get(follower_id)
+    if not follower:
+        return jsonify({'error': 'Follower not found'}), 404
+
+    try:
+        deleted_name = follower.name
+        db.session.delete(follower)
+        db.session.commit()
+        return jsonify({
+            'success': True,
+            'deleted': follower_id,
+            'name': deleted_name,
+        })
+    except Exception as e:
+        db.session.rollback()
+        app.logger.error(f"Error deleting follower {follower_id}: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+
+
+
+# ------------------------------------------------------------------
 
 # User Management CRUD Endpoints
 
@@ -5336,7 +5471,7 @@ def serialize_user(u):
 
         if (getattr(u, 'role', '') or '').strip().lower() in ('admin', 'super admin'):
 
-            allowed_menus = ['dashboard', 'joint-loan', 'short-loan', 'matchup', 'sync', 'requests', 'users', 'settings']
+            allowed_menus = ['dashboard', 'joint-loan', 'joint-loan-st', 'short-loan', 'matchup', 'sync', 'requests', 'users', 'settings']
 
         else:
 
@@ -7356,134 +7491,191 @@ def get_loans():
 
 # --- Matchup File Comparison & Reconciliation Endpoints ---
 
-@app.route('/api/matchup/compare', methods=['POST'])
-
-@app.route('/api/upload-files', methods=['POST'])
-
-def matchup_compare():
-
+def _parse_matchup_upload_request():
+    """Extracts and classifies the two uploaded matchup files and form parameters."""
     import importlib
-
     import matchup_service
-
     importlib.reload(matchup_service)
-
-    reconcile_uploaded_files = matchup_service.reconcile_uploaded_files
-
     is_cloud_filename = matchup_service.is_cloud_filename
 
     files_list = request.files.getlist('files')
-
     if len(files_list) >= 2:
-
-        file1 = files_list[0]
-
-        file2 = files_list[1]
-
+        file1, file2 = files_list[0], files_list[1]
     else:
-
         file1 = request.files.get('file1') or request.files.get('bank_file')
-
         file2 = request.files.get('file2') or request.files.get('cloud_file')
 
-
-
     if not file1 or not file2:
-
-        return jsonify({'error': 'Please upload 2 files (Bank Statement and All Cloud File) for matchup.'}), 400
-
-
+        return None, (jsonify({'error': 'Please upload 2 files (Bank Statement and All Cloud File) for matchup.'}), 400)
 
     if not file1.filename or not file2.filename:
-
-        return jsonify({'error': 'Both files must have valid filenames'}), 400
-
-
+        return None, (jsonify({'error': 'Both files must have valid filenames'}), 400)
 
     fn1 = getattr(file1, 'filename', '') or ''
-
     fn2 = getattr(file2, 'filename', '') or ''
 
-
-
     # Classify by filename ('day book report' is All Cloud File, remaining is Bank Statement)
-
     if is_cloud_filename(fn1) and not is_cloud_filename(fn2):
-
         bank_file, cloud_file = file2, file1
-
     elif is_cloud_filename(fn2) and not is_cloud_filename(fn1):
-
         bank_file, cloud_file = file1, file2
-
     else:
-
         bank_file = request.files.get('bank_file') or file1
-
         cloud_file = request.files.get('cloud_file') or file2
 
-
-
     match_key = request.form.get('match_key', '').strip() or None
-
     try:
-
         tolerance_val = float(request.form.get('tolerance', 0.01))
-
     except (ValueError, TypeError):
-
         tolerance_val = 0.01
 
-
-
     payment_start = request.form.get('payment_no_start', '').strip() or request.form.get('payment_start', '').strip() or 1
-
     receipt_start = request.form.get('receipt_no_start', '').strip() or request.form.get('receipt_start', '').strip() or 1
+    report_type = request.form.get('report_type', 'contra').strip().lower() or 'contra'
+
+    return {
+        'matchup_service': matchup_service,
+        'bank_file': bank_file,
+        'cloud_file': cloud_file,
+        'match_key': match_key,
+        'tolerance': tolerance_val,
+        'payment_start': payment_start,
+        'receipt_start': receipt_start,
+        'report_type': report_type,
+    }, None
 
 
+def _get_matchup_jobs_root():
+    import tempfile
+    root = os.path.join(tempfile.gettempdir(), 'loandesk_matchup_reports')
+    os.makedirs(root, exist_ok=True)
+    return root
+
+
+def _cleanup_expired_matchup_jobs(root_dir, max_age_seconds=3600):
+    import time
+    import shutil
+    now = time.time()
+    try:
+        for entry in os.listdir(root_dir):
+            full_path = os.path.join(root_dir, entry)
+            if os.path.isdir(full_path) and (now - os.path.getmtime(full_path)) > max_age_seconds:
+                shutil.rmtree(full_path, ignore_errors=True)
+    except Exception:
+        pass
+
+
+@app.route('/api/matchup/process', methods=['POST'])
+def matchup_process():
+    """Processes uploaded matchup files once and generates both Matchup Report and Contra Match Report."""
+    import uuid
+    parsed, err_resp = _parse_matchup_upload_request()
+    if err_resp:
+        return err_resp
+
+    root_dir = _get_matchup_jobs_root()
+    _cleanup_expired_matchup_jobs(root_dir)
+
+    report_token = uuid.uuid4().hex
+    job_dir = os.path.join(root_dir, report_token)
+    os.makedirs(job_dir, exist_ok=True)
 
     try:
-
-        excel_io, summary, download_name, _, _ = reconcile_uploaded_files(
-
-            bank_file, cloud_file, match_key=match_key, tolerance=tolerance_val,
-
-            payment_no_start=payment_start, receipt_no_start=receipt_start
-
+        reconcile_uploaded_files = parsed['matchup_service'].reconcile_uploaded_files
+        _, summary, _, _, _ = reconcile_uploaded_files(
+            parsed['bank_file'],
+            parsed['cloud_file'],
+            match_key=parsed['match_key'],
+            tolerance=parsed['tolerance'],
+            output_folder=job_dir,
+            payment_no_start=parsed['payment_start'],
+            receipt_no_start=parsed['receipt_start'],
+            report_type='both',
         )
+        return jsonify({
+            'success': True,
+            'report_token': report_token,
+            'summary': summary,
+            'reports': [
+                {
+                    'id': 'matchup',
+                    'name': 'Matchup Report',
+                    'filename': 'Matchup_Report.xlsx',
+                },
+                {
+                    'id': 'contra',
+                    'name': 'Contra Match Report',
+                    'filename': 'Matched_Cheques.xlsx',
+                },
+            ],
+        })
+    except Exception as e:
+        app.logger.error(f"Matchup process error: {e}")
+        return jsonify({'error': f"Failed to process files: {str(e)}"}), 500
 
 
+@app.route('/api/matchup/download/<report_token>/<report_type>', methods=['GET'])
+def matchup_download_report(report_token, report_type):
+    """Downloads either the Matchup Report or Contra Match Report from a processed matchup job."""
+    import re
+    if not re.fullmatch(r'[a-f0-9]{32}', report_token or ''):
+        return jsonify({'error': 'Invalid report token.'}), 400
+
+    norm_type = (report_type or '').strip().lower()
+    report_map = {
+        'matchup': 'Matchup_Report.xlsx',
+        'contra': 'Matched_Cheques.xlsx',
+    }
+    if norm_type not in report_map:
+        return jsonify({'error': 'Invalid report type. Expected "matchup" or "contra".'}), 400
+
+    filename = report_map[norm_type]
+    file_path = os.path.join(_get_matchup_jobs_root(), report_token, filename)
+    if not os.path.isfile(file_path):
+        return jsonify({'error': 'Report expired or not found. Please compare files again.'}), 404
+
+    return send_file(
+        file_path,
+        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        as_attachment=True,
+        download_name=filename,
+    )
+
+
+@app.route('/api/matchup/compare', methods=['POST'])
+@app.route('/api/upload-files', methods=['POST'])
+def matchup_compare():
+    parsed, err_resp = _parse_matchup_upload_request()
+    if err_resp:
+        return err_resp
+
+    try:
+        reconcile_uploaded_files = parsed['matchup_service'].reconcile_uploaded_files
+        excel_io, summary, download_name, _, _ = reconcile_uploaded_files(
+            parsed['bank_file'],
+            parsed['cloud_file'],
+            match_key=parsed['match_key'],
+            tolerance=parsed['tolerance'],
+            payment_no_start=parsed['payment_start'],
+            receipt_no_start=parsed['receipt_start'],
+            report_type=parsed['report_type'],
+        )
 
         response = send_file(
-
             excel_io,
-
             mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-
             as_attachment=True,
-
             download_name=download_name
-
         )
-
         response.headers['X-Matchup-Summary'] = json.dumps(summary)
-
         response.headers['X-Total-Entries'] = str(summary.get('file1_rows', 0))
-
         response.headers['X-SW-Categorized'] = str(summary.get('matched_count', 0))
-
         response.headers['X-Remaining'] = str(summary.get('only_file1_count', 0))
-
         response.headers['Access-Control-Expose-Headers'] = 'X-Matchup-Summary, X-Total-Entries, X-SW-Categorized, X-Remaining, Content-Disposition'
-
         return response
 
-
-
     except Exception as e:
-
         app.logger.error(f"Matchup comparison error: {e}")
-
         return jsonify({'error': f"Failed to compare files: {str(e)}"}), 500
 
 
@@ -7863,6 +8055,38 @@ def handle_tally_sync_now():
         return jsonify({"success": False, "error": str(e)}), 500
 
 
+
+
+
+# Register Joint Loan (ST) daily-interest blueprint
+
+try:
+
+    from joint_loan_st_routes import create_joint_loan_st_blueprint
+
+    app.register_blueprint(
+
+        create_joint_loan_st_blueprint(
+
+            get_acronym=get_acronym,
+
+            format_pct_val=format_pct_val,
+
+            safe_float=safe_float,
+
+            check_loan_secondary_requires_approval=check_loan_secondary_requires_approval,
+
+            find_users_with_primary_access_for_loan=find_users_with_primary_access_for_loan,
+
+            logger=app.logger,
+
+        )
+
+    )
+
+except Exception as _e_st:
+
+    app.logger.warning(f"Could not register JointLoanST blueprint: {_e_st}")
 
 
 

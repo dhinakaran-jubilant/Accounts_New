@@ -21,6 +21,10 @@ export default function Matchup({ searchQuery = '' }) {
 	const [receiptNoStart, setReceiptNoStart] = useState('1');
 
 	const [isProcessing, setIsProcessing] = useState(false);
+	const [processedResult, setProcessedResult] = useState(null);
+	const [showReportModal, setShowReportModal] = useState(false);
+	const [downloadingType, setDownloadingType] = useState(null);
+	const [downloadedTypes, setDownloadedTypes] = useState({});
 	const [errorMessage, setErrorMessage] = useState(null);
 	const [successFeedback, setSuccessFeedback] = useState(null);
 
@@ -41,6 +45,9 @@ export default function Matchup({ searchQuery = '' }) {
 	const handleFilesAdded = (newFileList) => {
 		setErrorMessage(null);
 		setSuccessFeedback(null);
+		setProcessedResult(null);
+		setShowReportModal(false);
+		setDownloadedTypes({});
 		if (!newFileList || newFileList.length === 0) return;
 
 		const validExtensions = ['.xlsx', '.xls', '.csv', '.tsv', '.txt'];
@@ -71,6 +78,9 @@ export default function Matchup({ searchQuery = '' }) {
 	const handleRemoveFile = (indexToRemove) => {
 		setUploadedFiles((prev) => prev.filter((_, idx) => idx !== indexToRemove));
 		setErrorMessage(null);
+		setProcessedResult(null);
+		setShowReportModal(false);
+		setDownloadedTypes({});
 		if (fileInputRef.current) {
 			fileInputRef.current.value = '';
 		}
@@ -83,6 +93,9 @@ export default function Matchup({ searchQuery = '' }) {
 		setReceiptNoStart('1');
 		setErrorMessage(null);
 		setSuccessFeedback(null);
+		setProcessedResult(null);
+		setShowReportModal(false);
+		setDownloadedTypes({});
 		if (fileInputRef.current) {
 			fileInputRef.current.value = '';
 		}
@@ -125,7 +138,7 @@ export default function Matchup({ searchQuery = '' }) {
 		};
 	};
 
-	// Trigger reconciliation & Download Excel
+	// Trigger reconciliation and open report selection before download
 	const handleCompareAndDownload = async () => {
 		if (uploadedFiles.length < 2) {
 			setErrorMessage('Please upload 2 files (Bank Statement and All Cloud File) before comparing.');
@@ -174,28 +187,41 @@ export default function Matchup({ searchQuery = '' }) {
 			}
 			formData.append('tolerance', tolerance);
 
-			// Call backend to compare files and download the generated Excel workbook
-			const { blob } = await api.compareMatchup(formData);
+			const result = await api.processMatchup(formData);
+			setProcessedResult(result);
+			setDownloadedTypes({});
+			setShowReportModal(true);
+			setSuccessFeedback('Matchup processing completed! Choose a report below to download.');
+		} catch (err) {
+			setErrorMessage(err.message || 'An error occurred during comparison. Please verify your file formats.');
+		} finally {
+			setIsProcessing(false);
+		}
+	};
 
+	const handleDownloadReport = async (reportType) => {
+		if (!processedResult?.report_token || downloadingType) return;
+		setDownloadingType(reportType);
+		setErrorMessage(null);
+
+		try {
+			const { blob, filename } = await api.downloadMatchupReport(processedResult.report_token, reportType);
 			const downloadUrl = window.URL.createObjectURL(blob);
 			const link = document.createElement('a');
 			link.href = downloadUrl;
-			link.download = 'Matched_Cheques.xlsx';
+			link.download = filename;
 			document.body.appendChild(link);
 			link.click();
 			link.remove();
 			window.URL.revokeObjectURL(downloadUrl);
 
-			setSuccessFeedback('Comparison completed! Downloaded Matched_Cheques.xlsx (Payment & Receipt sheets) successfully.');
-
-			// Refresh page after download
-			setTimeout(() => {
-				window.location.reload();
-			}, 1000);
+			setDownloadedTypes((prev) => ({ ...prev, [reportType]: true }));
+			const label = reportType === 'matchup' ? 'Matchup Report' : 'Contra Match Report';
+			setSuccessFeedback(`Downloaded ${label} (${filename}) successfully.`);
 		} catch (err) {
-			setErrorMessage(err.message || 'An error occurred during comparison. Please verify your file formats.');
+			setErrorMessage(err.message || 'Failed to download report.');
 		} finally {
-			setIsProcessing(false);
+			setDownloadingType(null);
 		}
 	};
 
@@ -496,37 +522,207 @@ export default function Matchup({ searchQuery = '' }) {
 						{uploadedFiles.length === 2 ? (
 							<span className="text-emerald-600 font-semibold flex items-center gap-1.5">
 								<span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-								Ready to compare and generate Matched_Cheques.xlsx
+								Ready to process matchup and choose report to download
 							</span>
 						) : (
 							<span>Please upload {2 - uploadedFiles.length} more file to begin comparison</span>
 						)}
 					</div>
 
-					<button
-						type="button"
-						onClick={handleCompareAndDownload}
-						disabled={uploadedFiles.length < 2 || isProcessing}
-						className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-3 bg-primary hover:bg-primary/95 text-white font-extrabold text-[14px] rounded-2xl shadow-md shadow-primary/20 transition-all duration-200 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
-					>
-						{isProcessing ? (
-							<>
-								<span className="material-symbols-outlined text-[20px] animate-spin">
-									progress_activity
-								</span>
-								<span>Comparing &amp; Generating Excel...</span>
-							</>
-						) : (
-							<>
-								<span className="material-symbols-outlined text-[20px]">
-									compare_arrows
-								</span>
-								<span>Compare Files</span>
-							</>
+					<div className="flex flex-col sm:flex-row items-center gap-3 w-full sm:w-auto">
+						{processedResult && (
+							<button
+								type="button"
+								onClick={() => setShowReportModal(true)}
+								className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-extrabold text-[13px] rounded-2xl transition-all duration-200"
+							>
+								<span className="material-symbols-outlined text-[19px]">download</span>
+								<span>Choose Report</span>
+							</button>
 						)}
-					</button>
+						<button
+							type="button"
+							onClick={handleCompareAndDownload}
+							disabled={uploadedFiles.length < 2 || isProcessing}
+							className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-3 bg-primary hover:bg-primary/95 text-white font-extrabold text-[14px] rounded-2xl shadow-md shadow-primary/20 transition-all duration-200 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+						>
+							{isProcessing ? (
+								<>
+									<span className="material-symbols-outlined text-[20px] animate-spin">
+										progress_activity
+									</span>
+									<span>Processing Matchup...</span>
+								</>
+							) : (
+								<>
+									<span className="material-symbols-outlined text-[20px]">
+										compare_arrows
+									</span>
+									<span>Compare Files</span>
+								</>
+							)}
+						</button>
+					</div>
 				</div>
 			</div>
+
+			{/* Report Selection Modal (Shown after matchup processing, before download) */}
+			{showReportModal && processedResult && (
+				<div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-fadeIn">
+					<div className="bg-white rounded-3xl shadow-2xl border border-slate-200/90 w-full max-w-xl overflow-hidden">
+						<div className="px-6 py-5 border-b border-slate-100 flex items-center justify-between gap-4 bg-gradient-to-r from-slate-50 to-orange-50/40">
+							<div className="flex items-center gap-3">
+								<div className="w-10 h-10 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+									<span className="material-symbols-outlined text-[22px]">fact_check</span>
+								</div>
+								<div>
+									<h2 className="text-[16px] font-extrabold text-slate-900">
+										Select Report to Download
+									</h2>
+									<p className="text-[12px] text-slate-500">
+										Matchup processed successfully. Choose which report you want to download.
+									</p>
+								</div>
+							</div>
+							<button
+								type="button"
+								onClick={() => setShowReportModal(false)}
+								className="w-8 h-8 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+							>
+								<span className="material-symbols-outlined text-[18px]">close</span>
+							</button>
+						</div>
+
+						{/* Summary Strip */}
+						{processedResult.summary && (
+							<div className="px-6 py-3.5 bg-slate-50/80 border-b border-slate-100 grid grid-cols-3 gap-3 text-center">
+								<div className="bg-white rounded-xl py-2 px-3 border border-slate-200/80">
+									<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+										Total Entries
+									</div>
+									<div className="text-[16px] font-extrabold text-slate-900">
+										{processedResult.summary.total_entries ?? 0}
+									</div>
+								</div>
+								<div className="bg-white rounded-xl py-2 px-3 border border-emerald-200/80">
+									<div className="text-[10px] font-bold uppercase tracking-wider text-emerald-600">
+										Matched / Categorized
+									</div>
+									<div className="text-[16px] font-extrabold text-emerald-700">
+										{processedResult.summary.sw_categorized ?? 0}
+									</div>
+								</div>
+								<div className="bg-white rounded-xl py-2 px-3 border border-amber-200/80">
+									<div className="text-[10px] font-bold uppercase tracking-wider text-amber-600">
+										Remaining
+									</div>
+									<div className="text-[16px] font-extrabold text-amber-700">
+										{processedResult.summary.remaining ?? 0}
+									</div>
+								</div>
+							</div>
+						)}
+
+						{/* 2 Report Options */}
+						<div className="p-6 space-y-3.5">
+							{[
+								{
+									id: 'matchup',
+									number: '1',
+									title: 'Matchup Report',
+									badge: 'New',
+									badgeClass: 'bg-orange-100 text-primary border-primary/20',
+									icon: 'table_view',
+									iconClass: 'bg-orange-100 text-primary',
+									description: 'Bank statement rows with Sl. No., Value Date, Description, Credit, Debit, Ledger, Value, and Diff.',
+									filename: 'Matchup_Report.xlsx',
+								},
+								{
+									id: 'contra',
+									number: '2',
+									title: 'Contra Match Report',
+									badge: 'Existing',
+									badgeClass: 'bg-blue-100 text-blue-700 border-blue-200',
+									icon: 'account_tree',
+									iconClass: 'bg-blue-100 text-blue-700',
+									description: 'Categorized workbook with separate Payment, Receipt, and Contra sheets.',
+									filename: 'Matched_Cheques.xlsx',
+								},
+							].map((opt) => {
+								const isDownloading = downloadingType === opt.id;
+								const isDownloaded = Boolean(downloadedTypes[opt.id]);
+								return (
+									<button
+										key={opt.id}
+										type="button"
+										onClick={() => handleDownloadReport(opt.id)}
+										disabled={Boolean(downloadingType)}
+										className="w-full text-left p-4 rounded-2xl border border-slate-200 bg-slate-50/60 hover:bg-white hover:border-primary/60 hover:shadow-md transition-all flex items-center justify-between gap-4 group disabled:opacity-60 disabled:cursor-not-allowed"
+									>
+										<div className="flex items-start gap-3.5 min-w-0">
+											<div className={`w-11 h-11 rounded-xl ${opt.iconClass} flex items-center justify-center shrink-0`}>
+												<span className="material-symbols-outlined text-[22px]">{opt.icon}</span>
+											</div>
+											<div className="min-w-0">
+												<div className="flex items-center gap-2 flex-wrap">
+													<span className="text-[14px] font-extrabold text-slate-900">
+														{opt.number}. {opt.title}
+													</span>
+													<span className={`text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full border ${opt.badgeClass}`}>
+														{opt.badge}
+													</span>
+													{isDownloaded && (
+														<span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
+															Downloaded
+														</span>
+													)}
+												</div>
+												<p className="text-[11.5px] text-slate-500 mt-1 leading-relaxed">
+													{opt.description}
+												</p>
+												<div className="text-[10.5px] font-semibold text-slate-400 mt-1">
+													{opt.filename}
+												</div>
+											</div>
+										</div>
+
+										<div className="shrink-0 flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary text-white text-[12px] font-bold shadow-xs group-hover:bg-primary/90">
+											{isDownloading ? (
+												<>
+													<span className="material-symbols-outlined text-[16px] animate-spin">progress_activity</span>
+													<span>Downloading...</span>
+												</>
+											) : (
+												<>
+													<span className="material-symbols-outlined text-[16px]">download</span>
+													<span>Download</span>
+												</>
+											)}
+										</div>
+									</button>
+								);
+							})}
+						</div>
+
+						<div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-3">
+							<button
+								type="button"
+								onClick={handleClearAllFiles}
+								className="text-[12px] font-bold text-slate-500 hover:text-rose-600 transition-colors"
+							>
+								Start New Comparison
+							</button>
+							<button
+								type="button"
+								onClick={() => setShowReportModal(false)}
+								className="px-4 py-2 rounded-xl text-[12px] font-bold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 transition-colors"
+							>
+								Close
+							</button>
+						</div>
+					</div>
+				</div>
+			)}
 		</div>
 	);
 }

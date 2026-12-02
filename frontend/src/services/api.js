@@ -238,6 +238,23 @@ export const api = {
 			method: 'DELETE',
 		}),
 
+	// Followers Management from DB
+	getFollowers: () => request('/followers'),
+	createFollower: (data) =>
+		request('/followers', {
+			method: 'POST',
+			body: JSON.stringify(data),
+		}),
+	updateFollower: (id, data) =>
+		request(`/followers/${id}`, {
+			method: 'PUT',
+			body: JSON.stringify(data),
+		}),
+	deleteFollower: (id) =>
+		request(`/followers/${id}`, {
+			method: 'DELETE',
+		}),
+
 	// Users Management
 	getUsers: () => request('/users'),
 	createUser: (data) =>
@@ -338,6 +355,39 @@ export const api = {
 		}
 	},
 
+	processMatchup: async (formData) => {
+		const url = `${API_BASE_URL}/matchup/process`;
+		try {
+			const res = await fetch(url, { method: 'POST', body: formData });
+			const json = await res.json().catch(() => ({}));
+			if (!res.ok) throw new Error(json.error || `Matchup processing failed (${res.status})`);
+			return json;
+		} catch (err) {
+			console.warn('[API] POST /matchup/process failed:', err.message);
+			throw err;
+		}
+	},
+
+	downloadMatchupReport: async (reportToken, reportType) => {
+		const url = `${API_BASE_URL}/matchup/download/${encodeURIComponent(reportToken)}/${encodeURIComponent(reportType)}`;
+		try {
+			const res = await fetch(url, { method: 'GET' });
+			if (!res.ok) {
+				const errBody = await res.json().catch(() => ({}));
+				throw new Error(errBody.error || `Download failed (${res.status})`);
+			}
+			const blob = await res.blob();
+			const defaultName = reportType === 'matchup' ? 'Matchup_Report.xlsx' : 'Matched_Cheques.xlsx';
+			const disposition = res.headers.get('Content-Disposition') || '';
+			const match = disposition.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
+			const filename = match ? decodeURIComponent(match[1]) : defaultName;
+			return { blob, filename };
+		} catch (err) {
+			console.warn(`[API] GET /matchup/download/${reportType} failed:`, err.message);
+			throw err;
+		}
+	},
+
 	previewMatchup: async (formData) => {
 		const url = `${API_BASE_URL}/matchup/preview`;
 		try {
@@ -397,6 +447,75 @@ export const api = {
 			}),
 		});
 	},
+
+	// Joint Loans (ST) — Daily Interest Facilities
+	getJointLoansST: () => request('/joint-loans-st'),
+	getJointLoanST: (id) => request(`/joint-loans-st/${encodeURIComponent(id)}`),
+	checkLoanSTIdExists: (loanId, clientName, loanDate) => {
+		const params = new URLSearchParams();
+		if (loanId) params.append('loan_id', loanId);
+		if (clientName) params.append('client_name', clientName);
+		if (loanDate) params.append('loan_date', loanDate);
+		return request(`/joint-loans-st/check-id?${params.toString()}`);
+	},
+	createJointLoanST: (loan) =>
+		request('/joint-loans-st', {
+			method: 'POST',
+			body: JSON.stringify(loan),
+		}),
+	updateJointLoanST: (id, loan) =>
+		request(`/joint-loans-st/${encodeURIComponent(id)}`, {
+			method: 'PUT',
+			body: JSON.stringify(loan),
+		}),
+	deleteJointLoanST: (id, payload = null) =>
+		request(`/joint-loans-st/${encodeURIComponent(id)}`, {
+			method: 'DELETE',
+			...(payload ? { body: JSON.stringify(payload) } : {}),
+		}),
+	approveJointLoanSTSecondary: (id, payload) =>
+		request(`/joint-loans-st/${encodeURIComponent(id)}/approve-secondary`, {
+			method: 'POST',
+			body: JSON.stringify(payload || {}),
+		}),
+	approveJointLoanSTAdmin: (id, payload) =>
+		request(`/joint-loans-st/${encodeURIComponent(id)}/approve-admin`, {
+			method: 'POST',
+			body: JSON.stringify(payload || {}),
+		}),
+	rejectJointLoanST: (id, payload) =>
+		request(`/joint-loans-st/${encodeURIComponent(id)}/reject`, {
+			method: 'POST',
+			body: JSON.stringify(payload || {}),
+		}),
+	addJointLoanSTPayment: (id, payload) =>
+		request(`/joint-loans-st/${encodeURIComponent(id)}/payments`, {
+			method: 'POST',
+			body: JSON.stringify(payload || {}),
+		}),
+	updateJointLoanSTPayment: (id, paymentId, payload) =>
+		request(`/joint-loans-st/${encodeURIComponent(id)}/payments/${paymentId}`, {
+			method: 'PUT',
+			body: JSON.stringify(payload || {}),
+		}),
+	deleteJointLoanSTPayment: (id, paymentId) =>
+		request(`/joint-loans-st/${encodeURIComponent(id)}/payments/${paymentId}`, {
+			method: 'DELETE',
+		}),
+	addJointLoanSTPayout: (id, payload) =>
+		request(`/joint-loans-st/${encodeURIComponent(id)}/payouts`, {
+			method: 'POST',
+			body: JSON.stringify(payload || {}),
+		}),
+	updateJointLoanSTPayout: (id, payoutId, payload) =>
+		request(`/joint-loans-st/${encodeURIComponent(id)}/payouts/${payoutId}`, {
+			method: 'PUT',
+			body: JSON.stringify(payload || {}),
+		}),
+	deleteJointLoanSTPayout: (id, payoutId) =>
+		request(`/joint-loans-st/${encodeURIComponent(id)}/payouts/${payoutId}`, {
+			method: 'DELETE',
+		}),
 };
 
 export default api;

@@ -131,6 +131,15 @@ class AccountName(db.Model):
     is_need_approval = db.Column(db.Boolean, default=True, nullable=True)
 
 
+class Follower(db.Model):
+    __tablename__ = 'followers'
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    name = db.Column(db.String(120), nullable=False, unique=True)
+    phone = db.Column(db.String(50), nullable=True)
+    status = db.Column(db.String(20), default='active', nullable=False)
+    created_at = db.Column(db.String(100), nullable=True)
+
+
 class TallyPayout(db.Model):
     __tablename__ = 'tally_payouts'
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
@@ -146,5 +155,105 @@ class TallyPayout(db.Model):
     status = db.Column(db.String(50), default='pending', nullable=False) # 'pending', 'synced'
     created_at = db.Column(db.String(100), nullable=True)
     synced_at = db.Column(db.String(100), nullable=True)
+
+
+class JointLoanST(db.Model):
+    __tablename__ = 'joint_loans_st'
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    loan_ref_id = db.Column(db.String(50), nullable=True)
+    client_account_name = db.Column(db.String(255), nullable=False)
+    follower = db.Column(db.String(120), nullable=True)
+    loan_amount = db.Column(db.Float, nullable=False)
+    loan_date = db.Column(db.String(100), nullable=False)
+    interest_per_day = db.Column(db.Float, nullable=False, default=0.0)
+    tenure_days = db.Column(db.Integer, nullable=True)
+    primary_account_name = db.Column(db.String(255), nullable=False)
+    primary_account_amount = db.Column(db.Float, nullable=False)
+    primary_account_share = db.Column(db.Float, nullable=False)
+    approval_status = db.Column(db.String(30), default='PENDING_SECONDARY', nullable=False)
+    closed_date = db.Column(db.String(100), nullable=True)
+    address = db.Column(db.Text, nullable=True)
+    contact = db.Column(db.Text, nullable=True)
+    notes = db.Column(db.Text, nullable=True)
+    verified_by = db.Column(db.Text, nullable=True)
+    requester_name = db.Column(db.String(100), nullable=True)
+    requested_at = db.Column(db.String(100), nullable=True)
+    actioned_by = db.Column(db.String(100), nullable=True)
+    actioned_at = db.Column(db.String(100), nullable=True)
+    rejection_reason = db.Column(db.Text, nullable=True)
+    history = db.Column(db.Text, nullable=True)
+    is_deleted = db.Column(db.Boolean, default=False, nullable=False)
+
+    secondary_accounts = db.relationship(
+        'JointLoanSTSecondary',
+        backref='loan',
+        cascade="all, delete-orphan",
+        order_by="JointLoanSTSecondary.id",
+    )
+    payments = db.relationship(
+        'JointLoanSTPayment',
+        backref='loan',
+        cascade="all, delete-orphan",
+        order_by="JointLoanSTPayment.id",
+    )
+    payouts = db.relationship(
+        'JointLoanSTPayout',
+        backref='loan',
+        cascade="all, delete-orphan",
+        order_by="JointLoanSTPayout.id",
+    )
+
+
+class JointLoanSTSecondary(db.Model):
+    __tablename__ = 'joint_loan_st_secondaries'
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    loan_id = db.Column(db.Integer, db.ForeignKey('joint_loans_st.id', ondelete='CASCADE'), nullable=False)
+    account_name = db.Column(db.String(255), nullable=False)
+    principal_amount = db.Column(db.Float, nullable=False)
+    share_percentage = db.Column(db.Float, nullable=False)
+    interest_per_day = db.Column(db.Float, nullable=False, default=0.0)
+
+
+class JointLoanSTPayment(db.Model):
+    __tablename__ = 'joint_loan_st_payments'
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    loan_id = db.Column(db.Integer, db.ForeignKey('joint_loans_st.id', ondelete='CASCADE'), nullable=False)
+    payment_date = db.Column(db.String(100), nullable=False)
+    from_date = db.Column(db.String(100), nullable=True)
+    to_date = db.Column(db.String(100), nullable=True)
+    days_count = db.Column(db.Integer, nullable=True, default=0)
+    interest_amount = db.Column(db.Float, nullable=True, default=0.0)
+    principal_paid = db.Column(db.Float, nullable=True, default=0.0)
+    primary_principal_paid = db.Column(db.Float, nullable=True)
+    secondary_principal_breakdown = db.Column(db.Text, nullable=True)
+    primary_interest_paid = db.Column(db.Float, nullable=True)
+    secondary_interest_breakdown = db.Column(db.Text, nullable=True)
+    tds_amount = db.Column(db.Float, nullable=True, default=0.0)
+    total_amount = db.Column(db.Float, nullable=False, default=0.0)
+    payout_date = db.Column(db.String(100), nullable=True)
+    remarks = db.Column(db.Text, nullable=True)
+    created_by = db.Column(db.String(100), nullable=True)
+    created_at = db.Column(db.String(100), nullable=True)
+
+
+class JointLoanSTPayout(db.Model):
+    __tablename__ = 'joint_loan_st_payouts'
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    loan_id = db.Column(db.Integer, db.ForeignKey('joint_loans_st.id', ondelete='CASCADE'), nullable=False)
+    payment_id = db.Column(db.Integer, db.ForeignKey('joint_loan_st_payments.id', ondelete='SET NULL'), nullable=True)
+    secondary_account_name = db.Column(db.String(255), nullable=False)
+    payout_date = db.Column(db.String(100), nullable=False)
+    principal_amount = db.Column(db.Float, nullable=False, default=0.0)
+    interest_amount = db.Column(db.Float, nullable=False, default=0.0)
+    payout_amount = db.Column(db.Float, nullable=False, default=0.0)
+    approval_status = db.Column(db.String(30), default='APPROVED', nullable=False)
+    approval_target = db.Column(db.String(30), nullable=True)
+    approved_by = db.Column(db.String(100), nullable=True)
+    approved_at = db.Column(db.String(100), nullable=True)
+    remarks = db.Column(db.Text, nullable=True)
+    created_by = db.Column(db.String(100), nullable=True)
+    created_at = db.Column(db.String(100), nullable=True)
+
+
 
 

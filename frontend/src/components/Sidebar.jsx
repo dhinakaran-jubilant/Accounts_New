@@ -17,7 +17,7 @@ export const navSections = [
 		items: [
 			{ id: 'dashboard', label: 'Dashboard', path: '#dashboard', icon: 'widgets' },
 			{ id: 'joint-loan', label: 'Joint Loan', path: '#joint-loan', icon: 'handshake' },
-			{ id: 'short-loan', label: 'Short Loan', path: '#short-loan', icon: 'payments' },
+			{ id: 'joint-loan-st', label: 'Short Term (JL)', path: '#joint-loan-st', icon: 'print_portrait_short' },
 			{ id: 'matchup', label: 'Matchup', path: '#matchup', icon: 'compare_arrows' },
 			{ id: 'sync', label: 'Sync', path: '#sync', icon: 'cloud_sync' },
 			{ id: 'requests', label: 'Requests', path: '#requests', icon: 'pending_actions' },
@@ -59,15 +59,21 @@ export default function Sidebar({
 				})();
 			if (!userToUse) return;
 			try {
-				const [loansRes, accsRes] = await Promise.allSettled([
+				const [loansRes, stLoansRes, accsRes] = await Promise.allSettled([
 					api.getJointLoans(),
+					api.getJointLoansST(),
 					api.getAccountNames(),
 				]);
 				if (!isMounted) return;
-				const loans =
+				const regularLoans =
 					loansRes.status === 'fulfilled' && Array.isArray(loansRes.value)
 						? loansRes.value
 						: [];
+				const stLoans =
+					stLoansRes.status === 'fulfilled' && Array.isArray(stLoansRes.value)
+						? stLoansRes.value.map((l) => ({ ...l, is_st: true }))
+						: [];
+				const loans = [...regularLoans, ...stLoans];
 				const accs =
 					accsRes.status === 'fulfilled' && Array.isArray(accsRes.value)
 						? accsRes.value
@@ -121,7 +127,7 @@ export default function Sidebar({
 	const effectiveAllowedMenus = useMemo(() => {
 		const isSuperOrAdmin = ['admin', 'super admin'].includes((currentUser?.role || '').toLowerCase());
 		if (isSuperOrAdmin) {
-			return ['dashboard', 'joint-loan', 'short-loan', 'matchup', 'sync', 'requests', 'users', 'settings'];
+			return ['dashboard', 'joint-loan', 'joint-loan-st', 'short-loan', 'matchup', 'sync', 'requests', 'users', 'settings'];
 		}
 		if (Array.isArray(propAllowedMenus) && propAllowedMenus.length > 0) {
 			if (propAllowedMenus.includes('joint-loan') && !propAllowedMenus.includes('sync')) {
