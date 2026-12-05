@@ -35,6 +35,10 @@ import {
 	canUserAccessLoan,
 } from './JointLoan';
 import { notifyNewLoanApproval } from '../utils/desktopNotification';
+import {
+	exportSTOutstandingReport,
+	exportSTPortfolioReport,
+} from '../utils/jointLoanSTExport';
 
 const XLSX = _XLSX.default || _XLSX;
 const PAGE_SIZE = 10;
@@ -248,11 +252,7 @@ const getSTLoanDailySummary = (loan) => {
 
 const getEffectiveSTLoanStatus = (loan) => {
 	const rawStatus = loan?.status || 'Active';
-	const approval = String(loan?.approval_status || '').toUpperCase();
 	if (rawStatus === 'Rejected') return 'Rejected';
-	if (['PENDING', 'PENDING_SECONDARY', 'PENDING_ADMIN', 'VERIFIED'].includes(approval)) {
-		return 'Pending';
-	}
 
 	const checkIsOverdue = () => {
 		const overdueDays = Number(loan?.overdue_days ?? loan?.overdueDays ?? 0);
@@ -291,12 +291,10 @@ const getEffectiveSTLoanStatus = (loan) => {
 	let hasPendingPayout = false;
 	if (secs.length > 0) {
 		const payouts = Array.isArray(loan?.payouts) ? loan.payouts : [];
-		const anyPayoutPendingConfirm = payouts.some((po) => po?.approvalStatus === 'PENDING');
 		const secSummary = Array.isArray(loan?.secondaryPayoutSummary) ? loan.secondaryPayoutSummary : [];
 		if (
-			anyPayoutPendingConfirm ||
 			Number(loan?.total_payout_pending || 0) > 0.5 ||
-			secSummary.some((s) => Number(s?.pendingTotal || 0) > 0.5 || Number(s?.pendingConfirmationCount || 0) > 0)
+			secSummary.some((s) => Number(s?.pendingTotal || 0) > 0.5)
 		) {
 			hasPendingPayout = true;
 		} else {
@@ -363,17 +361,17 @@ const exportSTLoansToExcel = (loans, fileName = 'Joint_Loan_ST_Report.xlsx') => 
 	XLSX.writeFile(wb, fileName);
 };
 
-const getSTApprovalFlags = (loan, accountObjects = []) => {
-	const apStatus = (loan?.approval_status || 'PENDING_SECONDARY').toUpperCase();
-	const secReq = checkLoanSecondaryRequiresApproval(loan, accountObjects);
-	const isPendingSecondary = apStatus === 'PENDING_SECONDARY' && secReq;
-	const isPendingAdmin =
-		apStatus === 'PENDING_ADMIN' ||
-		apStatus === 'VERIFIED' ||
-		(apStatus === 'PENDING_SECONDARY' && !secReq);
+const getSTApprovalFlags = (loan) => {
+	const apStatus = (loan?.approval_status || 'APPROVED').toUpperCase();
 	const isRejected = apStatus === 'REJECTED' || loan?.status === 'Rejected';
-	const isFinallyApproved = apStatus === 'APPROVED' || apStatus === 'CLOSED';
-	return { apStatus, secReq, isPendingSecondary, isPendingAdmin, isRejected, isFinallyApproved };
+	return {
+		apStatus,
+		secReq: false,
+		isPendingSecondary: false,
+		isPendingAdmin: false,
+		isRejected,
+		isFinallyApproved: !isRejected,
+	};
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2665,12 +2663,7 @@ function JointLoanSTDetailsPage({
 									</div>
 									<div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
 										{unlinkedPayouts.map((po) => {
-											const isPendPo = po.approvalStatus === 'PENDING';
 											const isRejectedPo = po.approvalStatus === 'REJECTED';
-											const canConfirmThis =
-												isPendPo &&
-												(Boolean(userPermissions?.isAdmin) ||
-													(po.approvalTarget === 'PRIMARY' ? canEditFacility : isUserSecManager));
 											return (
 												<div
 													key={po.id}
@@ -2690,35 +2683,13 @@ function JointLoanSTDetailsPage({
 													<div className="flex items-center gap-1 shrink-0">
 														<span
 															className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-																isPendPo
-																	? 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
-																	: isRejectedPo
-																		? 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'
-																		: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
+																isRejectedPo
+																	? 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'
+																	: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
 															}`}
 														>
-															{isPendPo ? 'Pending' : isRejectedPo ? 'Discrepancy' : 'Settled'}
+															{isRejectedPo ? 'Discrepancy' : 'Settled'}
 														</span>
-														{canConfirmThis && (
-															<>
-																<button
-																	type="button"
-																	onClick={() => handlePayoutAction(po.id, 'APPROVE')}
-																	className="p-1 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 cursor-pointer"
-																	title="Confirm payout received"
-																>
-																	<span className="material-symbols-outlined text-[14px]">check</span>
-																</button>
-																<button
-																	type="button"
-																	onClick={() => handlePayoutAction(po.id, 'REJECT')}
-																	className="p-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer"
-																	title="Flag discrepancy"
-																>
-																	<span className="material-symbols-outlined text-[14px]">close</span>
-																</button>
-															</>
-														)}
 														{canEditFacility && (
 															<>
 																<button
@@ -4600,16 +4571,7 @@ export default function JointLoanST({
 			setCurrentPage(1);
 
 			const createdId = res?.loan?.loan_ref_id || res?.loan?.id || 'ST Loan';
-			const isAuto = Boolean(res?.is_auto_approved || isSuperAdmin);
-			const secMgr = res?.sec_manager_name || 'Secondary Manager';
-			showBottomRightAlert(
-				isAuto
-					? `Joint Loan (ST) ${createdId} created and activated immediately.`
-					: `Joint Loan (ST) ${createdId} created. Approval request sent to ${secMgr}.`
-			);
-			if (!isAuto && res?.loan) {
-				notifyNewLoanApproval(res.loan, secMgr);
-			}
+			showBottomRightAlert(`Joint Loan (ST) ${createdId} created and activated.`);
 			window.dispatchEvent(new CustomEvent('loanDesk_notifications_updated'));
 			window.dispatchEvent(new CustomEvent('loanDesk_loans_updated'));
 			window.dispatchEvent(new Event('loan_updated'));
@@ -4654,6 +4616,47 @@ export default function JointLoanST({
 		setAccountFilter('ALL');
 		setDateRangeFilter({ startDate: '', endDate: '' });
 		setInternalSearchQuery('');
+	};
+
+	const handleExportSTLoansList = (reportType = 'OS') => {
+		try {
+			const isFiltered = Boolean(
+				(statusFilter && statusFilter !== 'ALL') ||
+					(accountFilter && accountFilter !== 'ALL') ||
+					dateRangeFilter?.startDate ||
+					dateRangeFilter?.endDate ||
+					(searchQuery && searchQuery.trim())
+			);
+			const loansToExport = isFiltered
+				? filteredLoans
+				: filteredLoans.length > 0
+					? filteredLoans
+					: userPermittedLoans;
+
+			if (!loansToExport || loansToExport.length === 0) {
+				showBottomRightAlert('No ST loans to export.');
+				return;
+			}
+
+			const opts = {
+				selectedAccount: accountFilter && accountFilter !== 'ALL' ? accountFilter : null,
+			};
+			const result =
+				reportType === 'ST'
+					? exportSTPortfolioReport(loansToExport, availableAccountObjects, opts)
+					: exportSTOutstandingReport(loansToExport, availableAccountObjects, opts);
+
+			if (!result || result.success === false) {
+				showBottomRightAlert((result && result.message) || 'No ST loans to export.');
+				return;
+			}
+			if (result.filename) {
+				showBottomRightAlert(`Exported ${result.filename}`);
+			}
+		} catch (err) {
+			console.error('Failed to export ST report to Excel:', err);
+			showBottomRightAlert('Failed to export Excel file. Please try again.');
+		}
 	};
 
 	// Live modal allocation summary
@@ -4826,17 +4829,37 @@ export default function JointLoanST({
 						</button>
 
 						{isExportDropdownOpen && (
-							<div className="absolute right-0 top-full mt-1.5 z-50 min-w-[210px] bg-white rounded-2xl shadow-xl ring-1 ring-slate-200/90 p-1.5 flex flex-col gap-1">
+							<div className="absolute right-0 top-full mt-1.5 z-50 min-w-[240px] bg-white rounded-2xl shadow-xl ring-1 ring-slate-200/90 p-1.5 flex flex-col gap-1 backdrop-blur-md animate-in fade-in zoom-in-95 duration-100">
 								<button
 									type="button"
 									onClick={() => {
 										setIsExportDropdownOpen(false);
-										exportSTLoansToExcel(filteredLoans, 'Joint_Loan_ST_Portfolio.xlsx');
+										handleExportSTLoansList('OS');
 									}}
-									className="flex items-center gap-2.5 p-2 rounded-xl text-left bg-emerald-50 text-emerald-700 font-bold text-[12.5px] cursor-pointer hover:bg-emerald-100 transition-colors"
+									className="flex items-center gap-2.5 p-1.5 rounded-xl text-left bg-blue-50 text-slate-700 transition-colors cursor-pointer group"
 								>
-									<span className="material-symbols-outlined text-[18px]">summarize</span>
-									<span>Export ST Excel (.xlsx)</span>
+									<div className="w-8 h-8 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center shrink-0 group-hover:bg-blue-600 group-hover:text-white transition-colors">
+										<span className="material-symbols-outlined text-[18px]">table_chart</span>
+									</div>
+									<div>
+										<div className="text-[12.5px] font-bold text-blue-700">O/S Report</div>
+									</div>
+								</button>
+
+								<button
+									type="button"
+									onClick={() => {
+										setIsExportDropdownOpen(false);
+										handleExportSTLoansList('ST');
+									}}
+									className="flex items-center gap-2.5 p-1.5 rounded-xl text-left bg-emerald-50 text-slate-700 transition-colors cursor-pointer group"
+								>
+									<div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0 group-hover:bg-emerald-600 group-hover:text-white transition-colors">
+										<span className="material-symbols-outlined text-[18px]">summarize</span>
+									</div>
+									<div>
+										<div className="text-[12.5px] font-bold text-emerald-700">ST Report</div>
+									</div>
 								</button>
 							</div>
 						)}
@@ -5380,8 +5403,8 @@ export default function JointLoanST({
 									</div>
 								</div>
 
-								{/* Row 3: Total Principal, Interest/Day, Tenure Days & Overdue Days */}
-								<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+								{/* Row 3: Total Principal & Interest/Day */}
+								<div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
 									<div>
 										<label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
 											Total Principal (₹) <span className="text-rose-500">*</span>
@@ -5402,7 +5425,7 @@ export default function JointLoanST({
 
 									<div>
 										<label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
-											Interest / Day{' '}
+											Int / Day{' '}
 											<span className="text-slate-400 font-normal normal-case">(Optional)</span>
 										</label>
 										<div className="relative">
@@ -5424,10 +5447,14 @@ export default function JointLoanST({
 											</span>
 										</div>
 									</div>
+								</div>
 
+								{/* Row 4: Tenure Days & Overdue Days */}
+								<div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
 									<div>
 										<label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
-											Tenure Days
+											Tenure Days{' '}
+											<span className="text-slate-400 font-normal normal-case">(Optional)</span>
 										</label>
 										<div className="relative">
 											<input
@@ -5448,7 +5475,7 @@ export default function JointLoanST({
 									<div>
 										<label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
 											Overdue Days{' '}
-											<span className="text-slate-400 font-normal normal-case">(Opt.)</span>
+											<span className="text-slate-400 font-normal normal-case">(Optional)</span>
 										</label>
 										<div className="relative">
 											<input

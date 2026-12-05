@@ -641,8 +641,6 @@ def create_joint_loan_st_blueprint(
 
         if approval == 'REJECTED':
             status = 'Rejected'
-        elif approval in ('PENDING', 'PENDING_SECONDARY', 'PENDING_ADMIN', 'VERIFIED'):
-            status = 'Pending'
         elif approval == 'CLOSED' or (total_principal > 0 and outstanding_principal <= 0 and total_prin_paid > 0):
             status = 'Pending' if has_pending_settlement else 'Closed'
         elif is_overdue:
@@ -958,50 +956,24 @@ def create_joint_loan_st_blueprint(
                 int_per_day,
             )
 
-            if is_super:
-                init_approval = 'APPROVED'
-                actioned_by = user.name if (user and user.name) else req_user
-                actioned_at = now_str
-                verified_by = None
-                hist = [{
-                    'id': f"hist_{int(datetime.datetime.now().timestamp() * 1000)}_auto_approved",
-                    'type': 'super_admin_created_auto_approved',
-                    'title': 'ST Loan Created & Auto-Approved by Super Admin',
-                    'description': (
-                        f"Joint Loan (ST) created for {client_name} (Principal ₹{total_principal:,.0f}, "
-                        f"Interest ₹{calc_daily_int:,.0f}/day @ ₹{int_per_day:,.0f}/1L) and immediately activated by {actioned_by}."
-                    ),
-                    'timestamp': now_str,
-                    'isoDate': datetime.datetime.now().isoformat(),
-                    'userName': actioned_by,
-                    'userRole': 'super admin',
-                    'userEmployeeCode': emp_code or '',
-                }]
-            else:
-                sec_needs_approval = check_loan_secondary_requires_approval(sec_names)
-                if not sec_needs_approval:
-                    init_approval = 'PENDING_ADMIN'
-                    verified_by = 'Secondary Approval Not Required'
-                else:
-                    init_approval = 'PENDING_SECONDARY'
-                    verified_by = None
-                actioned_by = None
-                actioned_at = None
-                hist = [{
-                    'id': f"hist_{int(datetime.datetime.now().timestamp() * 1000)}_created",
-                    'type': 'loan_created',
-                    'title': 'Joint Loan (ST) Created',
-                    'description': (
-                        f"Created by {req_user} for {client_name}: Principal ₹{total_principal:,.0f}, "
-                        f"Interest ₹{calc_daily_int:,.0f}/day @ ₹{int_per_day:,.0f}/1L. "
-                        f"{'Forwarded directly to Admin.' if init_approval == 'PENDING_ADMIN' else 'Awaiting Secondary Lender approval.'}"
-                    ),
-                    'timestamp': now_str,
-                    'isoDate': datetime.datetime.now().isoformat(),
-                    'userName': req_user,
-                    'userRole': req_role or 'user',
-                    'userEmployeeCode': emp_code or '',
-                }]
+            init_approval = 'APPROVED'
+            actioned_by = user.name if (user and user.name) else req_user
+            actioned_at = now_str
+            verified_by = None
+            hist = [{
+                'id': f"hist_{int(datetime.datetime.now().timestamp() * 1000)}_created",
+                'type': 'loan_created',
+                'title': 'Joint Loan (ST) Created',
+                'description': (
+                    f"Joint Loan (ST) created for {client_name} (Principal ₹{total_principal:,.0f}, "
+                    f"Interest ₹{calc_daily_int:,.0f}/day @ ₹{int_per_day:,.0f}/1L) and activated by {actioned_by}."
+                ),
+                'timestamp': now_str,
+                'isoDate': datetime.datetime.now().isoformat(),
+                'userName': actioned_by,
+                'userRole': req_role or ('super admin' if is_super else 'user'),
+                'userEmployeeCode': emp_code or '',
+            }]
 
             follower_name = str(
                 payload.get('follower')
@@ -1047,17 +1019,12 @@ def create_joint_loan_st_blueprint(
                 ))
 
             db.session.commit()
-            _send_creation_notifications(loan, requester_name=req_user)
-
-            matched_users = find_users_with_primary_access_for_loan({'remaining_accounts': [{'accountName': n} for n in sec_names]})
-            target_names = [u.name or u.employee_code for u in matched_users if (u.name or u.employee_code)]
-            sec_manager_display = ', '.join(target_names) if target_names else f"{', '.join(sec_names)} Manager"
 
             return jsonify({
                 "success": True,
-                "is_auto_approved": is_super,
+                "is_auto_approved": True,
                 "loan": _serialize_loan(loan),
-                "sec_manager_name": sec_manager_display,
+                "sec_manager_name": "",
             }), 201
         except Exception as e:
             db.session.rollback()
@@ -1646,9 +1613,6 @@ def create_joint_loan_st_blueprint(
                     s_int = max(0.0, round(s_gross_int - equal_tds, 2))
                     s_tot = max(0.0, round(s_prin + s_gross_int - equal_tds, 2))
                     if s_tot > 0:
-                        sec_needs_app = check_loan_secondary_requires_approval([sec.account_name])
-                        po_status = 'APPROVED' if (is_admin_actor or not sec_needs_app) else 'PENDING'
-                        po_target = None if po_status == 'APPROVED' else 'SECONDARY'
                         db.session.add(JointLoanSTPayout(
                             loan_id=loan.id,
                             payment_id=payment.id,
@@ -1657,10 +1621,10 @@ def create_joint_loan_st_blueprint(
                             principal_amount=s_prin,
                             interest_amount=s_int,
                             payout_amount=s_tot,
-                            approval_status=po_status,
-                            approval_target=po_target,
-                            approved_by=actor if po_status == 'APPROVED' else None,
-                            approved_at=now_str if po_status == 'APPROVED' else None,
+                            approval_status='APPROVED',
+                            approval_target=None,
+                            approved_by=actor,
+                            approved_at=now_str,
                             remarks=remarks,
                             created_by=actor,
                             created_at=now_str,
@@ -1890,9 +1854,6 @@ def create_joint_loan_st_blueprint(
                         s_int = max(0.0, round(s_gross_int - equal_tds, 2))
                         s_tot = max(0.0, round(s_prin + s_gross_int - equal_tds, 2))
                         if s_tot > 0:
-                            sec_needs_app = check_loan_secondary_requires_approval([sec.account_name])
-                            po_status = 'APPROVED' if (is_admin_actor or not sec_needs_app) else 'PENDING'
-                            po_target = None if po_status == 'APPROVED' else 'SECONDARY'
                             db.session.add(JointLoanSTPayout(
                                 loan_id=loan.id,
                                 payment_id=payment.id,
@@ -1901,10 +1862,10 @@ def create_joint_loan_st_blueprint(
                                 principal_amount=s_prin,
                                 interest_amount=s_int,
                                 payout_amount=s_tot,
-                                approval_status=po_status,
-                                approval_target=po_target,
-                                approved_by=actor if po_status == 'APPROVED' else None,
-                                approved_at=now_str if po_status == 'APPROVED' else None,
+                                approval_status='APPROVED',
+                                approval_target=None,
+                                approved_by=actor,
+                                approved_at=now_str,
                                 remarks=payment.remarks,
                                 created_by=actor,
                                 created_at=now_str,
@@ -2001,17 +1962,10 @@ def create_joint_loan_st_blueprint(
             is_admin_actor = bool(payload.get('isSuperAdmin') or payload.get('is_super_admin')) or user_role in ('admin', 'super admin')
             now_str = _now_str()
 
-            sec_needs_approval = check_loan_secondary_requires_approval([sec_name])
-            if is_admin_actor or not sec_needs_approval:
-                app_status = 'APPROVED'
-                app_target = None
-                app_by = actor
-                app_at = now_str
-            else:
-                app_status = 'PENDING'
-                app_target = 'PRIMARY' if user_role == 'secondary' else 'SECONDARY'
-                app_by = None
-                app_at = None
+            app_status = 'APPROVED'
+            app_target = None
+            app_by = actor
+            app_at = now_str
 
             po = JointLoanSTPayout(
                 loan_id=loan.id,
