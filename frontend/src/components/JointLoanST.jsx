@@ -744,7 +744,7 @@ function JointLoanSTDetailsPage({
 	};
 
 	const hasDailyInterestRate =
-		dailySummary.currentDailyTotal > 0 || Number(scheduleData?.ratePerLakh || 0) > 0;
+		dailySummary.currentDailyTotal > 0 || Number(dailySummary?.ratePerLakh || 0) > 0;
 
 	const clampSplitValue = (rawVal, maxTotal, otherSum) => {
 		const cleaned = sanitizeDecimalInput(rawVal);
