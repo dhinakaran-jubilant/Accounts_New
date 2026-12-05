@@ -193,6 +193,62 @@ def create_joint_loan_st_blueprint(
     """Build and return the Blueprint for /api/joint-loans-st endpoints."""
     bp = Blueprint('joint_loan_st', __name__)
 
+    def _parse_and_resolve_split(
+        loan,
+        total_val,
+        raw_pri,
+        raw_secs,
+        pri_default_w,
+        sec_default_weights,
+    ):
+        sec_lookup = {}
+        if isinstance(raw_secs, list):
+            for item in raw_secs:
+                if isinstance(item, dict):
+                    acc_n = str(item.get('accountName') or item.get('account_name') or '').strip()
+                    if acc_n:
+                        sec_lookup[acc_n.lower()] = round(
+                            max(0.0, safe_float(
+                                item.get('amount')
+                                or item.get('principalPaid')
+                                or item.get('interestAmount')
+                                or item.get('principal')
+                                or item.get('interest'),
+                                0.0,
+                            )),
+                            2,
+                        )
+        elif isinstance(raw_secs, dict):
+            for k, v in raw_secs.items():
+                sec_lookup[str(k).strip().lower()] = round(max(0.0, safe_float(v, 0.0)), 2)
+
+        if raw_pri is not None or sec_lookup:
+            sec_list_out = []
+            for idx, sec in enumerate(loan.secondary_accounts):
+                k_low = (sec.account_name or '').strip().lower()
+                w = float(sec_default_weights[idx] if idx < len(sec_default_weights) else 0.0)
+                s_amt = sec_lookup[k_low] if k_low in sec_lookup else round(total_val * w, 2)
+                sec_list_out.append({'accountName': sec.account_name, 'amount': s_amt})
+            pri_val = (
+                round(max(0.0, safe_float(raw_pri, 0.0)), 2)
+                if raw_pri is not None
+                else max(0.0, round(total_val - sum(x['amount'] for x in sec_list_out), 2))
+            )
+            split_sum = round(pri_val + sum(x['amount'] for x in sec_list_out), 2)
+            if split_sum > 0 and (total_val <= 0 or abs(split_sum - total_val) > 0.5):
+                total_val = split_sum
+            return total_val, pri_val, sec_list_out, json.dumps(sec_list_out), True
+
+        pri_val = round(total_val * float(pri_default_w or 0.0), 2) if total_val > 0 else 0.0
+        sec_list_out = [
+            {
+                'accountName': sec.account_name,
+                'amount': round(total_val * float(sec_default_weights[idx] if idx < len(sec_default_weights) else 0.0), 2),
+            }
+            for idx, sec in enumerate(loan.secondary_accounts)
+        ]
+        return total_val, pri_val, sec_list_out, json.dumps(sec_list_out), False
+
     def _find_loan(loan_id, payload=None, include_deleted=False):
         if not loan_id and not payload:
             return None
@@ -274,15 +330,16 @@ def create_joint_loan_st_blueprint(
             total_principal, pri_principal, pri_share, sec_pairs, rate_per_lakh
         )
 
-        total_int_paid = round(sum(float(p.interest_amount or 0) for p in loan.payments), 2)
-        total_prin_paid = round(sum(float(p.principal_paid or 0) for p in loan.payments), 2)
+        cash_payments = [p for p in loan.payments if not bool(getattr(p, 'is_write_off', False))]
+        total_int_paid = round(sum(float(p.interest_amount or 0) for p in cash_payments), 2)
+        total_prin_paid = round(sum(float(p.principal_paid or 0) for p in cash_payments), 2)
         outstanding_principal = max(0.0, round(total_principal - total_prin_paid, 2))
 
         payment_prin_splits = {}
         prin_split_by_date = {}
         total_pri_prin_paid = 0.0
         total_sec_prin_paid = [0.0 for _ in loan.secondary_accounts]
-        for p in loan.payments:
+        for p in cash_payments:
             p_pri_amt, p_sec_amts = _get_payment_principal_split(p, loan, loan.secondary_accounts)
             payment_prin_splits[p.id] = (p_pri_amt, p_sec_amts)
             total_pri_prin_paid += p_pri_amt
@@ -327,14 +384,6 @@ def create_joint_loan_st_blueprint(
             running_sec_prins = [float(s.principal_amount or 0) for s in loan.secondary_accounts]
             for day_idx in range(days_elapsed):
                 cur_dt = start_dt + datetime.timedelta(days=day_idx)
-                if cur_dt in prin_split_by_date:
-                    d_tot_p, d_pri_p, d_sec_p = prin_split_by_date[cur_dt]
-                    running_prin = max(0.0, running_prin - d_tot_p)
-                    running_pri_prin = max(0.0, running_pri_prin - d_pri_p)
-                    running_sec_prins = [
-                        max(0.0, running_sec_prins[i] - d_sec_p[i])
-                        for i in range(len(running_sec_prins))
-                    ]
                 d_tot, d_pri, d_secs = _calc_st_daily_breakdown(
                     total_principal,
                     pri_principal,
@@ -349,6 +398,14 @@ def create_joint_loan_st_blueprint(
                 accrued_pri_raw += d_pri
                 for i, v in enumerate(d_secs):
                     accrued_sec_raw[i] += v
+                if cur_dt in prin_split_by_date:
+                    d_tot_p, d_pri_p, d_sec_p = prin_split_by_date[cur_dt]
+                    running_prin = max(0.0, running_prin - d_tot_p)
+                    running_pri_prin = max(0.0, running_pri_prin - d_pri_p)
+                    running_sec_prins = [
+                        max(0.0, running_sec_prins[i] - d_sec_p[i])
+                        for i in range(len(running_sec_prins))
+                    ]
         accrued_interest = round(accrued_raw, 2)
         outstanding_interest = max(0.0, round(accrued_interest - total_int_paid, 2))
 
@@ -411,6 +468,7 @@ def create_joint_loan_st_blueprint(
         run_pmt_sec_prins = [float(s.principal_amount or 0) for s in loan.secondary_accounts]
         due_int_by_sec = [0.0 for _ in loan.secondary_accounts]
         for p in loan.payments:
+            is_wo = bool(getattr(p, 'is_write_off', False))
             p_int = round(float(p.interest_amount or 0), 2)
             p_prin = round(float(p.principal_paid or 0), 2)
             p_total = round(float(p.total_amount or (p_int + p_prin)), 2)
@@ -440,8 +498,12 @@ def create_joint_loan_st_blueprint(
             else:
                 p_sec_int_shares = [round(p_int * w, 2) for w in sec_int_weights]
                 p_pri_int_share = max(0.0, round(p_int - sum(p_sec_int_shares), 2))
-            for s_idx, s_i_share in enumerate(p_sec_int_shares):
-                due_int_by_sec[s_idx] += s_i_share
+            p_tds = float(getattr(p, 'tds_amount', 0.0) or 0.0)
+            sec_count = len(loan.secondary_accounts)
+            equal_tds = round(p_tds / sec_count, 2) if (p_tds > 0 and sec_count > 0) else 0.0
+            if not is_wo:
+                for s_idx, s_i_share in enumerate(p_sec_int_shares):
+                    due_int_by_sec[s_idx] += max(0.0, round(s_i_share - equal_tds, 2))
             payments_list.append({
                 'id': p.id,
                 'paymentDate': p.payment_date,
@@ -450,6 +512,7 @@ def create_joint_loan_st_blueprint(
                 'daysCount': int(p.days_count or 0),
                 'interestAmount': p_int,
                 'tdsAmount': float(getattr(p, 'tds_amount', 0.0) or 0.0),
+                'isWriteOff': is_wo,
                 'primaryInterestPaid': p_pri_int_share if has_custom_int_split else None,
                 'hasCustomInterestSplit': has_custom_int_split,
                 'principalPaid': p_prin,
@@ -480,10 +543,11 @@ def create_joint_loan_st_blueprint(
                 'createdBy': p.created_by or '',
                 'createdAt': p.created_at or '',
             })
-            run_pmt_tot_prin = max(0.0, run_pmt_tot_prin - p_prin)
-            for s_idx in range(len(run_pmt_sec_prins)):
-                s_p_paid = p_sec_prins[s_idx] if s_idx < len(p_sec_prins) else 0.0
-                run_pmt_sec_prins[s_idx] = max(0.0, run_pmt_sec_prins[s_idx] - s_p_paid)
+            if not is_wo:
+                run_pmt_tot_prin = max(0.0, run_pmt_tot_prin - p_prin)
+                for s_idx in range(len(run_pmt_sec_prins)):
+                    s_p_paid = p_sec_prins[s_idx] if s_idx < len(p_sec_prins) else 0.0
+                    run_pmt_sec_prins[s_idx] = max(0.0, run_pmt_sec_prins[s_idx] - s_p_paid)
 
         payouts_list = []
         for po in (loan.payouts or []):
@@ -555,14 +619,36 @@ def create_joint_loan_st_blueprint(
         any_payout_pending_confirm = any(x['pendingConfirmationCount'] > 0 for x in sec_payout_summary)
         has_pending_settlement = bool(sec_list) and (total_payout_pending > 0.5 or any_payout_pending_confirm)
 
+        overdue_days_val = getattr(loan, 'overdue_days', None)
+        is_overdue = False
+        if (
+            overdue_days_val is not None
+            and int(overdue_days_val) > 0
+            and approval not in ('REJECTED', 'PENDING', 'PENDING_SECONDARY', 'PENDING_ADMIN', 'VERIFIED', 'CLOSED')
+            and outstanding_principal > 0.01
+            and start_dt is not None
+        ):
+            last_int_dt = None
+            for p in cash_payments:
+                if float(p.interest_amount or 0) > 0 or (p.to_date or '').strip():
+                    p_ref_dt = _parse_date((p.to_date or '').strip()) or _parse_date((p.payment_date or '').strip())
+                    if p_ref_dt and (last_int_dt is None or p_ref_dt > last_int_dt):
+                        last_int_dt = p_ref_dt
+            ref_dt = last_int_dt or start_dt
+            uncollected_days = max(0, (datetime.date.today() - ref_dt).days)
+            if uncollected_days > int(overdue_days_val):
+                is_overdue = True
+
         if approval == 'REJECTED':
             status = 'Rejected'
         elif approval in ('PENDING', 'PENDING_SECONDARY', 'PENDING_ADMIN', 'VERIFIED'):
             status = 'Pending'
+        elif approval == 'CLOSED' or (total_principal > 0 and outstanding_principal <= 0 and total_prin_paid > 0):
+            status = 'Pending' if has_pending_settlement else 'Closed'
+        elif is_overdue:
+            status = 'Overdue'
         elif has_pending_settlement:
             status = 'Pending'
-        elif approval == 'CLOSED' or (total_principal > 0 and outstanding_principal <= 0 and total_prin_paid > 0):
-            status = 'Closed'
         else:
             status = 'Active'
 
@@ -597,6 +683,8 @@ def create_joint_loan_st_blueprint(
             'interest_per_lakh_per_day': rate_per_lakh,
             'tenure_days': int(loan.tenure_days) if loan.tenure_days is not None else None,
             'tenureDays': int(loan.tenure_days) if loan.tenure_days is not None else None,
+            'overdue_days': int(overdue_days_val) if overdue_days_val is not None else None,
+            'overdueDays': int(overdue_days_val) if overdue_days_val is not None else None,
             'primary': pri_tag,
             'primaryAccountName': pri_name,
             'primary_account_name': pri_name,
@@ -777,7 +865,8 @@ def create_joint_loan_st_blueprint(
             if pri_share <= 0 and pri_amount > 0:
                 pri_share = round((pri_amount / total_principal) * 100.0, 4)
 
-            int_per_day = round(safe_float(payload.get('interest_per_day') or payload.get('interestPerDay'), -1.0), 2)
+            raw_int_day = payload.get('interest_per_day') if payload.get('interest_per_day') is not None else payload.get('interestPerDay')
+            int_per_day = round(safe_float(raw_int_day, 0.0), 2) if (raw_int_day is not None and str(raw_int_day).strip() != '') else 0.0
             if int_per_day < 0:
                 return jsonify({"error": "Interest/Day must be 0 or greater."}), 400
 
@@ -790,6 +879,16 @@ def create_joint_loan_st_blueprint(
                     return jsonify({"error": "Tenure Days must be a valid whole number."}), 400
                 if tenure_days <= 0:
                     return jsonify({"error": "Tenure Days must be greater than 0."}), 400
+
+            raw_overdue = payload.get('overdue_days') if payload.get('overdue_days') is not None else payload.get('overdueDays')
+            overdue_days = None
+            if raw_overdue is not None and str(raw_overdue).strip() != '':
+                try:
+                    overdue_days = int(float(str(raw_overdue).strip()))
+                except (ValueError, TypeError):
+                    return jsonify({"error": "Overdue Days must be a valid whole number."}), 400
+                if overdue_days <= 0:
+                    return jsonify({"error": "Overdue Days must be greater than 0."}), 400
 
             raw_secs = payload.get('secondaryAccounts') or []
             if not raw_secs:
@@ -919,6 +1018,7 @@ def create_joint_loan_st_blueprint(
                 loan_date=loan_date,
                 interest_per_day=int_per_day,
                 tenure_days=tenure_days,
+                overdue_days=overdue_days,
                 primary_account_name=pri_name,
                 primary_account_amount=pri_amount,
                 primary_account_share=pri_share,
@@ -985,6 +1085,125 @@ def create_joint_loan_st_blueprint(
                         return jsonify({"error": f"Loan ID '{clean_ref}' already exists."}), 400
                 loan.loan_ref_id = clean_ref
 
+            edited_details = False
+            if 'client_account_name' in payload or 'clientName' in payload:
+                c_name = str(payload.get('client_account_name') or payload.get('clientName') or '').strip()
+                if not c_name:
+                    return jsonify({"error": "Client Name is required."}), 400
+                if c_name != loan.client_account_name:
+                    edited_details = True
+                loan.client_account_name = c_name
+
+            if 'loan_date' in payload or 'appliedDate' in payload:
+                l_date = str(payload.get('loan_date') or payload.get('appliedDate') or '').strip()
+                if not l_date:
+                    return jsonify({"error": "Loan Date is required."}), 400
+                if l_date != loan.loan_date:
+                    edited_details = True
+                loan.loan_date = l_date
+
+            if 'interest_per_day' in payload or 'interestPerDay' in payload:
+                raw_int_day = payload.get('interest_per_day') if 'interest_per_day' in payload else payload.get('interestPerDay')
+                new_int_day = round(safe_float(raw_int_day, 0.0), 2) if (raw_int_day is not None and str(raw_int_day).strip() != '') else 0.0
+                if new_int_day < 0:
+                    return jsonify({"error": "Interest/Day must be 0 or greater."}), 400
+                if abs(new_int_day - float(loan.interest_per_day or 0)) > 1e-6:
+                    edited_details = True
+                loan.interest_per_day = new_int_day
+
+            if any(k in payload for k in ('loan_amount', 'amount', 'primary_account_name', 'primary_account_amount', 'secondaryAccounts')):
+                new_total = round(
+                    safe_float(payload.get('loan_amount') if 'loan_amount' in payload else payload.get('amount'), loan.loan_amount or 0.0),
+                    2,
+                )
+                if new_total <= 0:
+                    return jsonify({"error": "Total Principal must be greater than 0."}), 400
+
+                already_collected_prin = round(sum(float(p.principal_paid or 0) for p in (loan.payments or [])), 2)
+                if new_total < already_collected_prin - 0.01:
+                    return jsonify({
+                        "error": f"Total Principal (₹{new_total:,.2f}) cannot be less than already collected principal (₹{already_collected_prin:,.2f})."
+                    }), 400
+
+                new_pri_name = str(
+                    payload.get('primary_account_name') or payload.get('primaryAccountName') or loan.primary_account_name or ''
+                ).strip()
+                if not new_pri_name:
+                    return jsonify({"error": "Primary Lender is required."}), 400
+
+                new_pri_amt = round(
+                    safe_float(
+                        payload.get('primary_account_amount') if 'primary_account_amount' in payload else payload.get('primaryPrincipal'),
+                        loan.primary_account_amount or 0.0,
+                    ),
+                    2,
+                )
+                new_pri_share = round(
+                    safe_float(
+                        payload.get('primary_account_share') if 'primary_account_share' in payload else payload.get('primaryShare'),
+                        loan.primary_account_share or 0.0,
+                    ),
+                    4,
+                )
+                if new_pri_amt <= 0 and new_pri_share > 0:
+                    new_pri_amt = round(new_total * new_pri_share / 100.0, 2)
+                if new_pri_amt <= 0:
+                    return jsonify({"error": "Primary Principal must be greater than 0."}), 400
+                new_pri_share = round((new_pri_amt / new_total) * 100.0, 4)
+
+                raw_secs = payload.get('secondaryAccounts')
+                if raw_secs is None:
+                    sec_rows = [
+                        (s.account_name, float(s.principal_amount or 0), float(s.share_percentage or 0))
+                        for s in (loan.secondary_accounts or [])
+                    ]
+                else:
+                    if not raw_secs:
+                        return jsonify({"error": "At least one Secondary Lender is required."}), 400
+                    sec_rows = []
+                    for s in raw_secs:
+                        s_name = str(s.get('accountName') or s.get('account_name') or '').strip()
+                        s_amt = round(safe_float(s.get('principal') or s.get('amount'), 0.0), 2)
+                        s_pct = round(safe_float(s.get('sharePercent') or s.get('share') or s.get('percentage'), 0.0), 4)
+                        if not s_name:
+                            return jsonify({"error": "Secondary Lender name is required for each row."}), 400
+                        if s_amt <= 0 and s_pct > 0:
+                            s_amt = round(new_total * s_pct / 100.0, 2)
+                        if s_amt <= 0:
+                            return jsonify({"error": f"Secondary Principal for '{s_name}' must be greater than 0."}), 400
+                        s_pct = round((s_amt / new_total) * 100.0, 4)
+                        sec_rows.append((s_name, s_amt, s_pct))
+
+                sec_total_amt = round(sum(r[1] for r in sec_rows), 2)
+                if abs((new_pri_amt + sec_total_amt) - new_total) > 1.0:
+                    return jsonify({
+                        "error": (
+                            f"Primary Principal (₹{new_pri_amt:,.2f}) + Secondary Principal (₹{sec_total_amt:,.2f}) "
+                            f"must equal Total Principal (₹{new_total:,.2f})."
+                        )
+                    }), 400
+
+                loan.loan_amount = new_total
+                loan.primary_account_name = new_pri_name
+                loan.primary_account_amount = new_pri_amt
+                loan.primary_account_share = new_pri_share
+
+                JointLoanSTSecondary.query.filter_by(loan_id=loan.id).delete(synchronize_session=False)
+                cur_rate = float(loan.interest_per_day or 0.0)
+                for s_name, s_amt, s_pct in sec_rows:
+                    db.session.add(JointLoanSTSecondary(
+                        loan_id=loan.id,
+                        account_name=s_name,
+                        principal_amount=s_amt,
+                        share_percentage=s_pct,
+                        interest_per_day=round((s_amt / 100000.0) * cur_rate, 2),
+                    ))
+                edited_details = True
+            elif 'interest_per_day' in payload or 'interestPerDay' in payload:
+                cur_rate = float(loan.interest_per_day or 0.0)
+                for sec in (loan.secondary_accounts or []):
+                    sec.interest_per_day = round((float(sec.principal_amount or 0.0) / 100000.0) * cur_rate, 2)
+
             if 'address' in payload:
                 loan.address = str(payload.get('address') or '')
             if 'contact' in payload:
@@ -998,16 +1217,52 @@ def create_joint_loan_st_blueprint(
                     or payload.get('followerName')
                     or ''
                 ).strip()
+                if f_val != str(loan.follower or ''):
+                    edited_details = True
                 loan.follower = f_val or None
             if 'tenure_days' in payload or 'tenureDays' in payload:
                 raw_t = payload.get('tenure_days') if 'tenure_days' in payload else payload.get('tenureDays')
                 if raw_t is None or str(raw_t).strip() == '':
+                    if loan.tenure_days is not None:
+                        edited_details = True
                     loan.tenure_days = None
                 else:
                     t_val = int(float(str(raw_t).strip()))
                     if t_val <= 0:
                         return jsonify({"error": "Tenure Days must be greater than 0."}), 400
+                    if t_val != loan.tenure_days:
+                        edited_details = True
                     loan.tenure_days = t_val
+
+            if 'overdue_days' in payload or 'overdueDays' in payload:
+                raw_od = payload.get('overdue_days') if 'overdue_days' in payload else payload.get('overdueDays')
+                if raw_od is None or str(raw_od).strip() == '':
+                    if getattr(loan, 'overdue_days', None) is not None:
+                        edited_details = True
+                    loan.overdue_days = None
+                else:
+                    od_val = int(float(str(raw_od).strip()))
+                    if od_val <= 0:
+                        return jsonify({"error": "Overdue Days must be greater than 0."}), 400
+                    if od_val != getattr(loan, 'overdue_days', None):
+                        edited_details = True
+                    loan.overdue_days = od_val
+
+            if edited_details and str(payload.get('status') or '').strip() not in ('Closed', 'Active'):
+                hist = [{
+                    'id': f"hist_{int(datetime.datetime.now().timestamp() * 1000)}_edited",
+                    'type': 'loan_edited',
+                    'title': 'Facility Details Updated',
+                    'description': (
+                        f"Updated by {actor}: Principal ₹{float(loan.loan_amount or 0):,.0f}, "
+                        f"Rate ₹{float(loan.interest_per_day or 0):,.0f}/1L/day"
+                        + (f", Tenure {loan.tenure_days}d" if loan.tenure_days else "")
+                        + "."
+                    ),
+                    'timestamp': now_str,
+                    'isoDate': datetime.datetime.now().isoformat(),
+                    'userName': actor,
+                }] + hist
 
             req_status = str(payload.get('status') or '').strip()
             if req_status == 'Closed':
@@ -1238,13 +1493,6 @@ def create_joint_loan_st_blueprint(
             min_str = (loan.loan_date or '').strip()
             min_dt = _parse_date(min_str)
             min_label = "loan date"
-            for existing_p in (loan.payments or []):
-                p_str = (existing_p.payment_date or '').strip()
-                p_dt = _parse_date(p_str)
-                if p_dt and (min_dt is None or p_dt > min_dt):
-                    min_dt = p_dt
-                    min_str = p_str
-                    min_label = "previous collection date"
             if min_dt and pay_dt < min_dt:
                 return jsonify({
                     "error": f"Collection Date cannot be earlier than {min_label} ({min_str})."
@@ -1267,77 +1515,27 @@ def create_joint_loan_st_blueprint(
                         else 0
                     )
 
+            is_write_off = bool(payload.get('isWriteOff') or payload.get('is_write_off'))
             interest_amount = round(safe_float(payload.get('interestAmount') or payload.get('interest_amount'), 0.0), 2)
             principal_paid = round(safe_float(payload.get('principalPaid') or payload.get('principal_paid'), 0.0), 2)
-            tds_amount = round(max(0.0, safe_float(payload.get('tdsAmount') or payload.get('tds_amount'), 0.0)), 2)
+            tds_amount = 0.0 if is_write_off else round(max(0.0, safe_float(payload.get('tdsAmount') or payload.get('tds_amount'), 0.0)), 2)
 
             remaining_principal = max(
                 0.0,
                 round(
                     float(loan.loan_amount or 0)
-                    - sum(float(p.principal_paid or 0) for p in (loan.payments or [])),
+                    - sum(
+                        float(p.principal_paid or 0)
+                        for p in (loan.payments or [])
+                        if not bool(getattr(p, 'is_write_off', False))
+                    ),
                     2,
                 ),
             )
-            if principal_paid > remaining_principal + 0.01:
+            if not is_write_off and principal_paid > remaining_principal + 0.01:
                 return jsonify({
                     "error": f"Principal Paid (₹{principal_paid:,.2f}) cannot exceed Balance Principal (₹{remaining_principal:,.2f})."
                 }), 400
-
-            def _parse_and_resolve_split(
-                total_val,
-                raw_pri,
-                raw_secs,
-                pri_default_w,
-                sec_default_weights,
-            ):
-                sec_lookup = {}
-                if isinstance(raw_secs, list):
-                    for item in raw_secs:
-                        if isinstance(item, dict):
-                            acc_n = str(item.get('accountName') or item.get('account_name') or '').strip()
-                            if acc_n:
-                                sec_lookup[acc_n.lower()] = round(
-                                    max(0.0, safe_float(
-                                        item.get('amount')
-                                        or item.get('principalPaid')
-                                        or item.get('interestAmount')
-                                        or item.get('principal')
-                                        or item.get('interest'),
-                                        0.0,
-                                    )),
-                                    2,
-                                )
-                elif isinstance(raw_secs, dict):
-                    for k, v in raw_secs.items():
-                        sec_lookup[str(k).strip().lower()] = round(max(0.0, safe_float(v, 0.0)), 2)
-
-                if raw_pri is not None or sec_lookup:
-                    sec_list_out = []
-                    for idx, sec in enumerate(loan.secondary_accounts):
-                        k_low = (sec.account_name or '').strip().lower()
-                        w = float(sec_default_weights[idx] if idx < len(sec_default_weights) else 0.0)
-                        s_amt = sec_lookup[k_low] if k_low in sec_lookup else round(total_val * w, 2)
-                        sec_list_out.append({'accountName': sec.account_name, 'amount': s_amt})
-                    pri_val = (
-                        round(max(0.0, safe_float(raw_pri, 0.0)), 2)
-                        if raw_pri is not None
-                        else max(0.0, round(total_val - sum(x['amount'] for x in sec_list_out), 2))
-                    )
-                    split_sum = round(pri_val + sum(x['amount'] for x in sec_list_out), 2)
-                    if split_sum > 0 and (total_val <= 0 or abs(split_sum - total_val) > 0.5):
-                        total_val = split_sum
-                    return total_val, pri_val, sec_list_out, json.dumps(sec_list_out), True
-
-                pri_val = round(total_val * float(pri_default_w or 0.0), 2) if total_val > 0 else 0.0
-                sec_list_out = [
-                    {
-                        'accountName': sec.account_name,
-                        'amount': round(total_val * float(sec_default_weights[idx] if idx < len(sec_default_weights) else 0.0), 2),
-                    }
-                    for idx, sec in enumerate(loan.secondary_accounts)
-                ]
-                return total_val, pri_val, sec_list_out, json.dumps(sec_list_out), False
 
             pri_share = float(loan.primary_account_share or 0)
             sec_pct_weights = [float(sec.share_percentage or 0) / 100.0 for sec in loan.secondary_accounts]
@@ -1350,6 +1548,7 @@ def create_joint_loan_st_blueprint(
                 or payload.get('secondary_principal_breakdown')
             )
             principal_paid, pri_prin_val, stored_sec_list, stored_sec_json, _ = _parse_and_resolve_split(
+                loan,
                 principal_paid,
                 raw_pri_prin,
                 raw_sec_prin_splits,
@@ -1379,6 +1578,7 @@ def create_joint_loan_st_blueprint(
                 or payload.get('secondary_interest_breakdown')
             )
             interest_amount, pri_int_val, stored_sec_int_list, stored_sec_int_json, has_custom_int = _parse_and_resolve_split(
+                loan,
                 interest_amount,
                 raw_pri_int,
                 raw_sec_int_splits,
@@ -1415,7 +1615,8 @@ def create_joint_loan_st_blueprint(
                 secondary_interest_breakdown=stored_sec_int_json if has_custom_int else None,
                 tds_amount=tds_amount,
                 total_amount=total_amount,
-                payout_date=payout_date,
+                payout_date=None if is_write_off else payout_date,
+                is_write_off=is_write_off,
                 remarks=remarks,
                 created_by=actor,
                 created_at=now_str,
@@ -1423,12 +1624,14 @@ def create_joint_loan_st_blueprint(
             db.session.add(payment)
             db.session.flush()
 
-            if payout_date:
+            if payout_date and not is_write_off:
                 is_admin_actor = bool(payload.get('is_super_admin')) or (
                     str(payload.get('userRole') or '').strip().lower() in ('admin', 'super admin')
                 )
                 sec_amt_by_name = {x['accountName'].strip().lower(): x['amount'] for x in stored_sec_list}
                 sec_int_by_name = {x['accountName'].strip().lower(): x['amount'] for x in stored_sec_int_list}
+                sec_count = len(loan.secondary_accounts)
+                equal_tds = round(tds_amount / sec_count, 2) if (tds_amount > 0 and sec_count > 0) else 0.0
                 for idx, sec in enumerate(loan.secondary_accounts):
                     k_low = (sec.account_name or '').strip().lower()
                     s_pct = float(sec.share_percentage or 0)
@@ -1436,11 +1639,12 @@ def create_joint_loan_st_blueprint(
                         k_low,
                         round(principal_paid * s_pct / 100.0, 2),
                     )
-                    s_int = sec_int_by_name.get(
+                    s_gross_int = sec_int_by_name.get(
                         k_low,
                         round(interest_amount * sec_int_weights[idx], 2),
                     )
-                    s_tot = round(s_prin + s_int, 2)
+                    s_int = max(0.0, round(s_gross_int - equal_tds, 2))
+                    s_tot = max(0.0, round(s_prin + s_gross_int - equal_tds, 2))
                     if s_tot > 0:
                         sec_needs_app = check_loan_secondary_requires_approval([sec.account_name])
                         po_status = 'APPROVED' if (is_admin_actor or not sec_needs_app) else 'PENDING'
@@ -1462,17 +1666,19 @@ def create_joint_loan_st_blueprint(
                             created_at=now_str,
                         ))
 
-            close_on_settle = bool(payload.get('closeLoan'))
+            close_on_settle = bool(payload.get('closeLoan')) and not is_write_off
             hist = _parse_history(loan.history)
             hist = [{
-                'id': f"hist_{int(datetime.datetime.now().timestamp() * 1000)}_payment",
-                'type': 'payment_recorded',
-                'title': 'Collection Recorded',
+                'id': f"hist_{int(datetime.datetime.now().timestamp() * 1000)}_{'writeoff' if is_write_off else 'payment'}",
+                'type': 'write_off_recorded' if is_write_off else 'payment_recorded',
+                'title': 'Write-Off Recorded' if is_write_off else 'Collection Recorded',
                 'description': (
-                    f"Recorded ₹{total_amount:,.2f} on {payment_date} "
-                    f"(Interest: ₹{interest_amount:,.2f} / {days_count}d, Principal: ₹{principal_paid:,.2f}"
+                    f"{'Write-off' if is_write_off else 'Recorded'} ₹{total_amount:,.2f} on {payment_date} "
+                    f"(Interest: ₹{interest_amount:,.2f}"
+                    f"{'' if is_write_off else f' / {days_count}d'}"
+                    f", Principal: ₹{principal_paid:,.2f}"
                     f"{f', TDS: ₹{tds_amount:,.2f}' if tds_amount > 0 else ''})"
-                    f"{f' • Payout: {payout_date}' if payout_date else ''} by {actor}."
+                    f"{f' • Payout: {payout_date}' if (payout_date and not is_write_off) else ''} by {actor}."
                 ),
                 'timestamp': now_str,
                 'isoDate': datetime.datetime.now().isoformat(),
@@ -1503,11 +1709,227 @@ def create_joint_loan_st_blueprint(
             return jsonify({"error": "Payment record not found"}), 404
 
         try:
+            actor = payload.get('createdBy') or payload.get('userName') or 'User'
+            now_str = _now_str()
+            entry_edited = False
+
+            if 'paymentDate' in payload or 'payment_date' in payload:
+                new_pdt_str = str(payload.get('paymentDate') or payload.get('payment_date') or '').strip()
+                new_pdt = _parse_date(new_pdt_str)
+                if not new_pdt:
+                    return jsonify({"error": "Invalid Collection Date."}), 400
+                loan_min_str = (loan.loan_date or '').strip()
+                loan_min_dt = _parse_date(loan_min_str)
+                if loan_min_dt and new_pdt < loan_min_dt:
+                    return jsonify({
+                        "error": f"Collection Date cannot be earlier than loan date ({loan_min_str})."
+                    }), 400
+                if new_pdt_str != (payment.payment_date or ''):
+                    entry_edited = True
+                payment.payment_date = new_pdt_str
+
+            if 'fromDate' in payload or 'from_date' in payload:
+                f_str = str(payload.get('fromDate') or payload.get('from_date') or '').strip()
+                payment.from_date = f_str or None
+                entry_edited = True
+            if 'toDate' in payload or 'to_date' in payload:
+                t_str = str(payload.get('toDate') or payload.get('to_date') or '').strip()
+                payment.to_date = t_str or None
+                entry_edited = True
+            if 'daysCount' in payload or 'days_count' in payload:
+                d_cnt = int(safe_float(payload.get('daysCount') if 'daysCount' in payload else payload.get('days_count'), 0))
+                payment.days_count = max(0, d_cnt)
+                entry_edited = True
+
+            if any(k in payload for k in ('principalPaid', 'principal_paid', 'interestAmount', 'interest_amount', 'tdsAmount', 'tds_amount')):
+                new_prin = round(
+                    safe_float(
+                        payload.get('principalPaid') if 'principalPaid' in payload else payload.get('principal_paid'),
+                        payment.principal_paid or 0.0,
+                    ),
+                    2,
+                )
+                new_int = round(
+                    safe_float(
+                        payload.get('interestAmount') if 'interestAmount' in payload else payload.get('interest_amount'),
+                        payment.interest_amount or 0.0,
+                    ),
+                    2,
+                )
+                new_tds = round(
+                    safe_float(
+                        payload.get('tdsAmount') if 'tdsAmount' in payload else payload.get('tds_amount'),
+                        getattr(payment, 'tds_amount', 0.0) or 0.0,
+                    ),
+                    2,
+                )
+                if new_prin < 0 or new_int < 0 or new_tds < 0:
+                    return jsonify({"error": "Amounts cannot be negative."}), 400
+                if new_prin + new_int <= 0:
+                    return jsonify({"error": "Enter Interest Paid or Principal Paid amount."}), 400
+
+                other_prin_paid = sum(
+                    float(p.principal_paid or 0)
+                    for p in (loan.payments or [])
+                    if p.id != payment.id and not bool(getattr(p, 'is_write_off', False))
+                )
+                max_allowed_prin = max(0.0, round(float(loan.loan_amount or 0) - other_prin_paid, 2))
+                if not bool(getattr(payment, 'is_write_off', False)) and new_prin > max_allowed_prin + 0.01:
+                    return jsonify({
+                        "error": f"Principal Paid (₹{new_prin:,.2f}) cannot exceed Balance Principal (₹{max_allowed_prin:,.2f})."
+                    }), 400
+
+                rem_tot_prin = max(0.0, float(loan.loan_amount or 0))
+                rem_pri_prin = max(0.0, float(loan.primary_account_amount or 0))
+                rem_sec_prins = [max(0.0, float(s.principal_amount or 0)) for s in loan.secondary_accounts]
+                for prev_p in (loan.payments or []):
+                    if prev_p.id == payment.id:
+                        continue
+                    prev_pri_p, prev_sec_ps = _get_payment_principal_split(prev_p, loan, loan.secondary_accounts)
+                    rem_tot_prin = max(0.0, rem_tot_prin - float(prev_p.principal_paid or 0))
+                    rem_pri_prin = max(0.0, rem_pri_prin - prev_pri_p)
+                    rem_sec_prins = [
+                        max(0.0, rem_sec_prins[i] - (prev_sec_ps[i] if i < len(prev_sec_ps) else 0.0))
+                        for i in range(len(rem_sec_prins))
+                    ]
+
+                pri_share_w = float(loan.primary_account_share or 0) / 100.0
+                sec_pct_weights = [float(sec.share_percentage or 0) / 100.0 for sec in loan.secondary_accounts]
+                new_prin, pri_prin_val, _, stored_sec_json, _ = _parse_and_resolve_split(
+                    loan,
+                    new_prin,
+                    payload.get('primaryPrincipalPaid') if 'primaryPrincipalPaid' in payload else payload.get('primary_principal_paid'),
+                    payload.get('secondaryPrincipalBreakdown') if 'secondaryPrincipalBreakdown' in payload else payload.get('secondary_principal_breakdown'),
+                    pri_share_w,
+                    sec_pct_weights,
+                )
+
+                pri_int_val = None
+                sec_int_json = None
+                if new_int > 0:
+                    raw_pri_int = payload.get('primaryInterestPaid') if 'primaryInterestPaid' in payload else payload.get('primary_interest_paid')
+                    raw_sec_int = payload.get('secondaryInterestBreakdown') if 'secondaryInterestBreakdown' in payload else payload.get('secondary_interest_breakdown')
+                    if raw_pri_int is not None or (isinstance(raw_sec_int, list) and len(raw_sec_int) > 0):
+                        pri_int_val = round(safe_float(raw_pri_int, 0.0), 2)
+                        sec_int_list = []
+                        for s_item in (raw_sec_int or []):
+                            s_name = str(s_item.get('accountName') or s_item.get('account_name') or '').strip()
+                            s_amt = round(safe_float(s_item.get('amount') or s_item.get('interestShare'), 0.0), 2)
+                            if s_name:
+                                sec_int_list.append({'accountName': s_name, 'amount': s_amt})
+                        sec_int_json = json.dumps(sec_int_list) if sec_int_list else None
+
+                payment.principal_paid = new_prin
+                payment.primary_principal_paid = pri_prin_val
+                payment.secondary_principal_breakdown = stored_sec_json
+                payment.interest_amount = new_int
+                payment.primary_interest_paid = pri_int_val
+                payment.secondary_interest_breakdown = sec_int_json
+                payment.tds_amount = new_tds
+                payment.total_amount = round(new_prin + new_int, 2)
+                entry_edited = True
+
+                # Keep non-approved payouts linked to this payment in sync with updated shares
+                existing_pos = JointLoanSTPayout.query.filter_by(loan_id=loan.id, payment_id=payment.id).all()
+                if existing_pos:
+                    _, sec_prins = _get_payment_principal_split(payment, loan, loan.secondary_accounts)
+                    sec_int_map = _parse_sec_breakdown_map(getattr(payment, 'secondary_interest_breakdown', None))
+                    sec_count = len(loan.secondary_accounts)
+                    equal_tds = round(new_tds / sec_count, 2) if (new_tds > 0 and sec_count > 0) else 0.0
+                    for idx, sec in enumerate(loan.secondary_accounts):
+                        k_low = (sec.account_name or '').strip().lower()
+                        s_pct = float(sec.share_percentage or 0)
+                        s_prin = sec_prins[idx] if idx < len(sec_prins) else round(new_prin * s_pct / 100.0, 2)
+                        s_gross_int = sec_int_map.get(k_low, round(new_int * (s_pct / 100.0), 2))
+                        s_int = max(0.0, round(s_gross_int - equal_tds, 2))
+                        s_tot = max(0.0, round(s_prin + s_gross_int - equal_tds, 2))
+                        for po in existing_pos:
+                            if (po.secondary_account_name or '').strip().lower() == k_low and (po.approval_status or '').upper() != 'APPROVED':
+                                po.principal_amount = s_prin
+                                po.interest_amount = s_int
+                                po.payout_amount = s_tot
+
             if 'payoutDate' in payload or 'payout_date' in payload:
                 val = str(payload.get('payoutDate') or payload.get('payout_date') or '').strip()
+                if val:
+                    ok_pdt, err_pdt = _validate_payout_date_not_before_collection(
+                        loan, val, explicit_collection_date=payment.payment_date
+                    )
+                    if not ok_pdt:
+                        return jsonify({"error": err_pdt}), 400
                 payment.payout_date = val or None
+
+                existing_pos = JointLoanSTPayout.query.filter_by(loan_id=loan.id, payment_id=payment.id).all()
+                if not val:
+                    for po in existing_pos:
+                        if (po.approval_status or '').upper() != 'APPROVED':
+                            db.session.delete(po)
+                elif existing_pos:
+                    for po in existing_pos:
+                        if (po.approval_status or '').upper() != 'APPROVED':
+                            po.payout_date = val
+                else:
+                    actor = payload.get('createdBy') or payload.get('userName') or 'User'
+                    now_str = _now_str()
+                    is_admin_actor = bool(payload.get('is_super_admin') or payload.get('isSuperAdmin')) or (
+                        str(payload.get('userRole') or '').strip().lower() in ('admin', 'super admin')
+                    )
+                    _, sec_prins = _get_payment_principal_split(payment, loan, loan.secondary_accounts)
+                    sec_int_map = _parse_sec_breakdown_map(getattr(payment, 'secondary_interest_breakdown', None))
+                    p_tds_val = float(getattr(payment, 'tds_amount', 0.0) or 0.0)
+                    sec_count = len(loan.secondary_accounts)
+                    equal_tds = round(p_tds_val / sec_count, 2) if (p_tds_val > 0 and sec_count > 0) else 0.0
+                    for idx, sec in enumerate(loan.secondary_accounts):
+                        k_low = (sec.account_name or '').strip().lower()
+                        s_pct = float(sec.share_percentage or 0)
+                        s_prin = sec_prins[idx] if idx < len(sec_prins) else round(float(payment.principal_paid or 0) * s_pct / 100.0, 2)
+                        s_gross_int = sec_int_map.get(
+                            k_low,
+                            round(float(payment.interest_amount or 0) * (s_pct / 100.0), 2),
+                        )
+                        s_int = max(0.0, round(s_gross_int - equal_tds, 2))
+                        s_tot = max(0.0, round(s_prin + s_gross_int - equal_tds, 2))
+                        if s_tot > 0:
+                            sec_needs_app = check_loan_secondary_requires_approval([sec.account_name])
+                            po_status = 'APPROVED' if (is_admin_actor or not sec_needs_app) else 'PENDING'
+                            po_target = None if po_status == 'APPROVED' else 'SECONDARY'
+                            db.session.add(JointLoanSTPayout(
+                                loan_id=loan.id,
+                                payment_id=payment.id,
+                                secondary_account_name=sec.account_name,
+                                payout_date=val,
+                                principal_amount=s_prin,
+                                interest_amount=s_int,
+                                payout_amount=s_tot,
+                                approval_status=po_status,
+                                approval_target=po_target,
+                                approved_by=actor if po_status == 'APPROVED' else None,
+                                approved_at=now_str if po_status == 'APPROVED' else None,
+                                remarks=payment.remarks,
+                                created_by=actor,
+                                created_at=now_str,
+                            ))
             if 'remarks' in payload:
                 payment.remarks = str(payload.get('remarks') or '').strip() or None
+
+            if entry_edited:
+                hist = _parse_history(loan.history)
+                hist = [{
+                    'id': f"hist_{int(datetime.datetime.now().timestamp() * 1000)}_payment_edit",
+                    'type': 'payment_updated',
+                    'title': 'Collection Entry Updated',
+                    'description': (
+                        f"Updated entry #{payment.id} on {payment.payment_date} "
+                        f"(Interest: ₹{float(payment.interest_amount or 0):,.2f} / {int(payment.days_count or 0)}d, "
+                        f"Principal: ₹{float(payment.principal_paid or 0):,.2f}"
+                        f"{f', TDS: ₹{float(payment.tds_amount or 0):,.2f}' if float(payment.tds_amount or 0) > 0 else ''}) "
+                        f"by {actor}."
+                    ),
+                    'timestamp': now_str,
+                    'isoDate': datetime.datetime.now().isoformat(),
+                    'userName': actor,
+                }] + hist
+                loan.history = json.dumps(hist)
 
             db.session.commit()
             return jsonify({"success": True, "loan": _serialize_loan(loan)})

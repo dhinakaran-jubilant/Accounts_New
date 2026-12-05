@@ -98,6 +98,121 @@ const formatCurrency = (val) =>
 const calcSTPartnerDailyInt = (principal, baseRatePerLakh) =>
 	Number((((Number(principal) || 0) / 100000) * (Number(baseRatePerLakh) || 0)).toFixed(2));
 
+const calcSTDayByDayInterest = (loan, periodStartMid, days) => {
+	const totalDays = Math.min(Math.max(0, Number(days) || 0), 3650);
+	const totalInitialPrincipal = Number(loan?.amount || 0);
+	const ratePerLakh =
+		loan?.interest_per_lakh_per_day != null
+			? Number(loan.interest_per_lakh_per_day)
+			: Number(loan?.interest_per_day || 0);
+	const rawSecs = Array.isArray(loan?.secondaryAccounts) ? loan.secondaryAccounts : [];
+	if (totalDays <= 0 || totalInitialPrincipal <= 0 || ratePerLakh <= 0 || !periodStartMid) {
+		return { total: 0, pri: 0, secs: rawSecs.map(() => 0) };
+	}
+
+	const priShare = Number(loan?.primary_account_share ?? loan?.primaryShare ?? 0);
+	const storedPriPrincipal = Number(
+		loan?.primary_account_amount ?? ((totalInitialPrincipal * priShare) / 100)
+	);
+	const secDefs = rawSecs.map((sa) => {
+		const sharePct = Number(sa.share_pct ?? sa.sharePct ?? 0);
+		return {
+			accountName: sa.account_name || sa.accountName || '',
+			sharePct,
+			storedPrincipal: Number(
+				sa.principal ?? sa.amount ?? ((totalInitialPrincipal * sharePct) / 100)
+			),
+		};
+	});
+
+	const toKey = (d) =>
+		`${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`;
+	const toMid = (str) => {
+		const dt = parseDDMMYYYYDate(str);
+		return dt ? new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()) : null;
+	};
+
+	const prinSplitByDate = {};
+	(loan?.payments || []).forEach((p) => {
+		if (p?.isWriteOff) return;
+		const pPrin = Number(p.principalPaid || 0);
+		const key = String(p.paymentDate || '').trim();
+		if (!key || pPrin <= 0) return;
+		const secAmts = secDefs.map((sa) => {
+			const matched = (p.secondaryBreakdown || []).find(
+				(b) =>
+					String(b.accountName || '').trim().toLowerCase() ===
+					String(sa.accountName || '').trim().toLowerCase()
+			);
+			if (matched && matched.principalShare != null) {
+				return Number(matched.principalShare || 0);
+			}
+			return Number(((pPrin * sa.sharePct) / 100).toFixed(2));
+		});
+		const priAmt =
+			p.primaryPrincipalPaid != null
+				? Number(p.primaryPrincipalPaid || 0)
+				: Math.max(0, Number((pPrin - secAmts.reduce((s, v) => s + v, 0)).toFixed(2)));
+		const prev = prinSplitByDate[key] || {
+			total: 0,
+			pri: 0,
+			secs: secDefs.map(() => 0),
+		};
+		prinSplitByDate[key] = {
+			total: prev.total + pPrin,
+			pri: prev.pri + priAmt,
+			secs: prev.secs.map((v, i) => v + (secAmts[i] || 0)),
+		};
+	});
+
+	const loanStartMid = toMid(loan?.loan_date) || periodStartMid;
+	const targetStartMid = new Date(
+		periodStartMid.getFullYear(),
+		periodStartMid.getMonth(),
+		periodStartMid.getDate()
+	);
+
+	let runPrin = totalInitialPrincipal;
+	let runPri = storedPriPrincipal;
+	let runSecs = secDefs.map((s) => s.storedPrincipal);
+
+	const applyDateReduction = (dateObj) => {
+		const split = prinSplitByDate[toKey(dateObj)];
+		if (!split) return;
+		runPrin = Math.max(0, runPrin - split.total);
+		runPri = Math.max(0, runPri - split.pri);
+		runSecs = runSecs.map((v, i) => Math.max(0, v - (split.secs[i] || 0)));
+	};
+
+	if (targetStartMid > loanStartMid) {
+		const preCur = new Date(loanStartMid);
+		for (let i = 0; i < 3650 && preCur < targetStartMid; i += 1) {
+			applyDateReduction(preCur);
+			preCur.setDate(preCur.getDate() + 1);
+		}
+	}
+
+	let accTotal = 0;
+	let accPri = 0;
+	const accSecs = secDefs.map(() => 0);
+	const cur = new Date(targetStartMid);
+	for (let d = 0; d < totalDays; d += 1) {
+		accTotal += calcSTPartnerDailyInt(Math.max(0, runPrin), ratePerLakh);
+		accPri += calcSTPartnerDailyInt(Math.max(0, runPri), ratePerLakh);
+		for (let i = 0; i < secDefs.length; i += 1) {
+			accSecs[i] += calcSTPartnerDailyInt(Math.max(0, runSecs[i] || 0), ratePerLakh);
+		}
+		applyDateReduction(cur);
+		cur.setDate(cur.getDate() + 1);
+	}
+
+	return {
+		total: Number(accTotal.toFixed(2)),
+		pri: Number(accPri.toFixed(2)),
+		secs: accSecs.map((v) => Number(v.toFixed(2))),
+	};
+};
+
 const getSTLoanDailySummary = (loan) => {
 	const baseRate =
 		loan?.interest_per_lakh_per_day != null
@@ -133,45 +248,87 @@ const getSTLoanDailySummary = (loan) => {
 
 const getEffectiveSTLoanStatus = (loan) => {
 	const rawStatus = loan?.status || 'Active';
-	if (rawStatus === 'Rejected' || rawStatus === 'Pending') return rawStatus;
-
-	const secs = Array.isArray(loan?.secondaryAccounts) ? loan.secondaryAccounts : [];
-	if (secs.length === 0) return rawStatus;
-
-	const payouts = Array.isArray(loan?.payouts) ? loan.payouts : [];
-	const anyPayoutPendingConfirm = payouts.some((po) => po?.approvalStatus === 'PENDING');
-	if (anyPayoutPendingConfirm) return 'Pending';
-
-	if (Number(loan?.total_payout_pending || 0) > 0.5) return 'Pending';
-
-	const secSummary = Array.isArray(loan?.secondaryPayoutSummary) ? loan.secondaryPayoutSummary : [];
-	if (secSummary.some((s) => Number(s?.pendingTotal || 0) > 0.5 || Number(s?.pendingConfirmationCount || 0) > 0)) {
+	const approval = String(loan?.approval_status || '').toUpperCase();
+	if (rawStatus === 'Rejected') return 'Rejected';
+	if (['PENDING', 'PENDING_SECONDARY', 'PENDING_ADMIN', 'VERIFIED'].includes(approval)) {
 		return 'Pending';
 	}
 
-	const payments = Array.isArray(loan?.payments) ? loan.payments : [];
-	if (payments.length > 0) {
-		const secPctSum = secs.reduce((s, sa) => s + Number(sa.percentage ?? sa.share ?? 0), 0);
-		let dueTotal = 0;
+	const checkIsOverdue = () => {
+		const overdueDays = Number(loan?.overdue_days ?? loan?.overdueDays ?? 0);
+		if (!overdueDays || overdueDays <= 0 || rawStatus === 'Closed') return false;
+		const totalPrin = Number(loan?.amount ?? loan?.loan_amount ?? 0);
+		const payments = (Array.isArray(loan?.payments) ? loan.payments : []).filter((p) => !p?.isWriteOff);
+		const prinPaid = payments.reduce((s, p) => s + Number(p?.principalPaid || 0), 0);
+		const outPrin =
+			loan?.outstanding_principal != null
+				? Number(loan.outstanding_principal)
+				: Math.max(0, totalPrin - prinPaid);
+		if (outPrin <= 0.01) return false;
+
+		const startDt = parseDDMMYYYYDate(loan?.loan_date || loan?.appliedDate);
+		if (!startDt) return false;
+
+		let lastIntDt = null;
 		payments.forEach((p) => {
-			const bd = Array.isArray(p?.secondaryBreakdown) ? p.secondaryBreakdown : [];
-			if (bd.length > 0) {
-				dueTotal += bd.reduce(
-					(s, b) => s + Number(b?.principalShare || 0) + Number(b?.interestShare || 0),
-					0
-				);
-			} else {
-				const pAmt = Number(p?.principalPaid || 0) + Number(p?.interestAmount || 0);
-				dueTotal += (pAmt * secPctSum) / 100;
+			if (Number(p?.interestAmount || 0) > 0 || String(p?.toDate || '').trim()) {
+				const refDt =
+					parseDDMMYYYYDate(p?.toDate) || parseDDMMYYYYDate(p?.paymentDate);
+				if (refDt && (!lastIntDt || refDt > lastIntDt)) {
+					lastIntDt = refDt;
+				}
 			}
 		});
-		const sentTotal = payouts
-			.filter((po) => po?.approvalStatus !== 'REJECTED')
-			.reduce((s, po) => s + Number(po?.payoutAmount || 0), 0);
-		if (dueTotal - sentTotal > 0.5) return 'Pending';
+		const refDt = lastIntDt || startDt;
+		const now = new Date();
+		const todayMid = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+		const refMid = new Date(refDt.getFullYear(), refDt.getMonth(), refDt.getDate());
+		const uncollectedDays = Math.max(0, Math.round((todayMid - refMid) / (1000 * 60 * 60 * 24)));
+		return uncollectedDays > overdueDays;
+	};
+
+	const secs = Array.isArray(loan?.secondaryAccounts) ? loan.secondaryAccounts : [];
+	let hasPendingPayout = false;
+	if (secs.length > 0) {
+		const payouts = Array.isArray(loan?.payouts) ? loan.payouts : [];
+		const anyPayoutPendingConfirm = payouts.some((po) => po?.approvalStatus === 'PENDING');
+		const secSummary = Array.isArray(loan?.secondaryPayoutSummary) ? loan.secondaryPayoutSummary : [];
+		if (
+			anyPayoutPendingConfirm ||
+			Number(loan?.total_payout_pending || 0) > 0.5 ||
+			secSummary.some((s) => Number(s?.pendingTotal || 0) > 0.5 || Number(s?.pendingConfirmationCount || 0) > 0)
+		) {
+			hasPendingPayout = true;
+		} else {
+			const payments = (Array.isArray(loan?.payments) ? loan.payments : []).filter((p) => !p?.isWriteOff);
+			if (payments.length > 0) {
+				const secPctSum = secs.reduce((s, sa) => s + Number(sa.percentage ?? sa.share ?? 0), 0);
+				let dueTotal = 0;
+				payments.forEach((p) => {
+					const bd = Array.isArray(p?.secondaryBreakdown) ? p.secondaryBreakdown : [];
+					if (bd.length > 0) {
+						dueTotal += bd.reduce(
+							(s, b) => s + Number(b?.principalShare || 0) + Number(b?.interestShare || 0),
+							0
+						);
+					} else {
+						const pAmt = Number(p?.principalPaid || 0) + Number(p?.interestAmount || 0);
+						dueTotal += (pAmt * secPctSum) / 100;
+					}
+				});
+				const sentTotal = payouts
+					.filter((po) => po?.approvalStatus !== 'REJECTED')
+					.reduce((s, po) => s + Number(po?.payoutAmount || 0), 0);
+				const totalTds = payments.reduce((s, p) => s + Number(p?.tdsAmount || 0), 0);
+				if (dueTotal - totalTds - sentTotal > 0.5) hasPendingPayout = true;
+			}
+		}
 	}
 
-	return rawStatus;
+	if (rawStatus === 'Closed') return hasPendingPayout ? 'Pending' : 'Closed';
+	if (checkIsOverdue()) return 'Overdue';
+	if (hasPendingPayout) return 'Pending';
+	return rawStatus === 'Overdue' ? 'Active' : rawStatus;
 };
 
 const exportSTLoansToExcel = (loans, fileName = 'Joint_Loan_ST_Report.xlsx') => {
@@ -226,6 +383,7 @@ function JointLoanSTDetailsPage({
 	loan,
 	onBack,
 	onUpdateLoan,
+	onEditLoan,
 	onDeleteLoan,
 	userPermissions,
 	isSecondaryLoan,
@@ -240,6 +398,11 @@ function JointLoanSTDetailsPage({
 
 	// Collection modal state
 	const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+	const [editingPaymentId, setEditingPaymentId] = useState(null);
+	const [isWriteOffMode, setIsWriteOffMode] = useState(false);
+	const [reviewEntryModal, setReviewEntryModal] = useState(null);
+	const [paymentToDelete, setPaymentToDelete] = useState(null);
+	const [isDeletingPayment, setIsDeletingPayment] = useState(false);
 	const [collectionType, setCollectionType] = useState('both'); // 'principal_only' | 'interest_only' | 'both'
 	const [paymentDate, setPaymentDate] = useState(getTodayDDMMYYYY);
 	const [fromDate, setFromDate] = useState(loan.loan_date || getTodayDDMMYYYY());
@@ -405,25 +568,13 @@ function JointLoanSTDetailsPage({
 	const dailySummary = useMemo(() => getSTLoanDailySummary(loan), [loan]);
 
 	const minCollectionDateInfo = useMemo(() => {
-		let bestStr = loan.loan_date || '';
-		let bestDt = bestStr ? parseDDMMYYYYDate(bestStr) : null;
-		let bestLabel = 'loan date';
-
-		(loan.payments || []).forEach((p) => {
-			const pStr = p?.paymentDate || '';
-			const pDt = pStr ? parseDDMMYYYYDate(pStr) : null;
-			if (pDt && (!bestDt || pDt > bestDt)) {
-				bestDt = pDt;
-				bestStr = pStr;
-				bestLabel = 'previous collection date';
-			}
-		});
-
+		const loanDateStr = loan.loan_date || '';
+		const loanDt = loanDateStr ? parseDDMMYYYYDate(loanDateStr) : null;
 		return {
-			minDate: bestDt ? bestStr : '',
-			minLabel: bestLabel,
+			minDate: loanDt ? loanDateStr : '',
+			minLabel: 'loan date',
 		};
-	}, [loan.loan_date, loan.payments]);
+	}, [loan.loan_date]);
 
 	const getInterestSharePcts = () => {
 		const actTotal = Number(scheduleData?.activePrincipal || 0);
@@ -495,7 +646,9 @@ function JointLoanSTDetailsPage({
 		[loan.payments]
 	);
 
-	const openPaymentModal = (prefillDate = null, { isCloseFlow = false } = {}) => {
+	const openPaymentModal = (prefillDate = null, { isCloseFlow = false, isWriteOffFlow = false } = {}) => {
+		setEditingPaymentId(null);
+		setIsWriteOffMode(Boolean(isWriteOffFlow));
 		const targetDateStr = typeof prefillDate === 'string' && prefillDate ? prefillDate : '';
 		const payments = loan.payments || [];
 		const lastPaidPeriod = [...payments]
@@ -523,7 +676,10 @@ function JointLoanSTDetailsPage({
 						(isNextStageAfterPrev || (!hasPrevPeriod && initialIncludeLoan) ? 1 : 0)
 					: 0
 				: Number(loan.days_elapsed || 0);
-		const suggestedInt = Math.round(diff * dailySummary.currentDailyTotal);
+		const periodRes = d1
+			? calcSTDayByDayInterest(loan, d1, diff)
+			: { total: diff * dailySummary.currentDailyTotal };
+		const suggestedInt = Math.round(periodRes.total);
 		const suggestedStr = suggestedInt > 0 ? String(suggestedInt) : '';
 
 		const minDt = minCollectionDateInfo.minDate
@@ -537,9 +693,9 @@ function JointLoanSTDetailsPage({
 		setPaymentDate(initialPayDate);
 		setFromDate(startStr);
 		setToDate(endStr);
-		setDaysCount(String(diff));
-		setInterestPaidInput(suggestedInt > 0 ? formatIndianNumber(suggestedStr) : '');
-		applyInterestSplitByShare(suggestedStr);
+		setDaysCount(isWriteOffFlow ? '0' : String(diff));
+		setInterestPaidInput(!isWriteOffFlow && suggestedInt > 0 ? formatIndianNumber(suggestedStr) : '');
+		applyInterestSplitByShare(isWriteOffFlow ? '' : suggestedStr);
 		if (isCloseFlow && maxBalancePrincipal > 0) {
 			const prinStr = String(maxBalancePrincipal);
 			setPrincipalPaidInput(formatIndianNumber(prinStr));
@@ -557,16 +713,51 @@ function JointLoanSTDetailsPage({
 		setIsPaymentModalOpen(true);
 	};
 
+	const openEditPaymentModal = (row) => {
+		if (!row?.payment) return;
+		const p = row.payment;
+		const prinAmt = Number(p.principalPaid || 0);
+		const intAmt = Number(p.interestAmount || 0);
+		const mode = prinAmt > 0 && intAmt > 0 ? 'both' : prinAmt > 0 ? 'principal_only' : 'interest_only';
+		const prinStr = prinAmt > 0 ? String(prinAmt) : '';
+		const intStr = intAmt > 0 ? String(intAmt) : '';
+		const tdsAmt = Number(p.tdsAmount || 0);
+
+		setEditingPaymentId(p.id);
+		setIsWriteOffMode(Boolean(p.isWriteOff));
+		setCollectionType(p.isWriteOff ? 'both' : mode);
+		setIncludeLoanDate(false);
+		setPaymentDate(p.paymentDate || getTodayDDMMYYYY());
+		setFromDate(p.fromDate || row.fromDateStr || loan.loan_date || getTodayDDMMYYYY());
+		setToDate(p.toDate || row.toDateStr || p.paymentDate || getTodayDDMMYYYY());
+		setDaysCount(String(p.daysCount ?? row.days ?? 0));
+		setPrincipalPaidInput(prinAmt > 0 ? formatIndianNumber(prinStr) : '');
+		applyPrincipalSplitByShare(prinStr);
+		setInterestPaidInput(intAmt > 0 ? formatIndianNumber(intStr) : '');
+		applyInterestSplitByShare(intStr);
+		setPayoutDateInput(p.payoutDate || '');
+		setTdsInput(tdsAmt > 0 ? formatIndianNumber(String(tdsAmt)) : '');
+		setPaymentRemarks(p.remarks || '');
+		setCloseOnSettle(false);
+		setPaymentError('');
+		setIsPaymentModalOpen(true);
+	};
+
+	const hasDailyInterestRate =
+		dailySummary.currentDailyTotal > 0 || Number(scheduleData?.ratePerLakh || 0) > 0;
+
 	const clampSplitValue = (rawVal, maxTotal, otherSum) => {
 		const cleaned = sanitizeDecimalInput(rawVal);
 		if (!cleaned) return '';
+		if (!Number.isFinite(maxTotal)) return cleaned;
 		const maxAllowed = Math.max(0, Number((maxTotal - otherSum).toFixed(2)));
 		const num = parseCleanNumber(cleaned);
 		return num > maxAllowed ? String(maxAllowed) : cleaned;
 	};
 
 	const handleTotalPrincipalPaidChange = (rawVal) => {
-		const cleaned = clampSplitValue(rawVal, maxBalancePrincipal, 0);
+		const cap = isWriteOffMode ? Infinity : maxBalancePrincipal;
+		const cleaned = clampSplitValue(rawVal, cap, 0);
 		setPrincipalPaidInput(formatIndianNumber(cleaned));
 		applyPrincipalSplitByShare(cleaned);
 	};
@@ -601,7 +792,8 @@ function JointLoanSTDetailsPage({
 	};
 
 	const handleTotalInterestPaidChange = (rawVal) => {
-		const cleaned = clampSplitValue(rawVal, maxBalanceInterest, 0);
+		const cap = !isWriteOffMode && hasDailyInterestRate ? maxBalanceInterest : Infinity;
+		const cleaned = clampSplitValue(rawVal, cap, 0);
 		setInterestPaidInput(formatIndianNumber(cleaned));
 		applyInterestSplitByShare(cleaned);
 	};
@@ -611,7 +803,8 @@ function JointLoanSTDetailsPage({
 			(s, sa) => s + parseCleanNumber(secondaryInterestPaidInputs[sa.accountName]),
 			0
 		);
-		const cleaned = clampSplitValue(rawVal, maxBalanceInterest, secSum);
+		const cap = hasDailyInterestRate ? maxBalanceInterest : Infinity;
+		const cleaned = clampSplitValue(rawVal, cap, secSum);
 		setPrimaryInterestPaidInput(formatIndianNumber(cleaned));
 		setInterestPaidInput(recomputeSplitTotal(cleaned, secondaryInterestPaidInputs));
 	};
@@ -626,7 +819,8 @@ function JointLoanSTDetailsPage({
 						: s + parseCleanNumber(secondaryInterestPaidInputs[sa.accountName]),
 				0
 			);
-		const cleaned = clampSplitValue(rawVal, maxBalanceInterest, otherSum);
+		const cap = hasDailyInterestRate ? maxBalanceInterest : Infinity;
+		const cleaned = clampSplitValue(rawVal, cap, otherSum);
 		const nextMap = {
 			...secondaryInterestPaidInputs,
 			[accountName]: formatIndianNumber(cleaned),
@@ -635,11 +829,16 @@ function JointLoanSTDetailsPage({
 		setInterestPaidInput(recomputeSplitTotal(primaryInterestPaidInput, nextMap));
 	};
 
-	const syncSuggestedInterestForDays = (diffVal, modeOverride = null) => {
+	const syncSuggestedInterestForDays = (diffVal, modeOverride = null, fromDateOverride = null) => {
 		const activeMode = modeOverride || collectionType;
 		if (activeMode === 'principal_only') return;
 		const d = Number(diffVal) || 0;
-		const suggested = Math.round(d * dailySummary.currentDailyTotal);
+		const effectiveFrom = fromDateOverride || fromDate || loan.loan_date || getTodayDDMMYYYY();
+		const fromDt = parseDDMMYYYYDate(effectiveFrom);
+		const periodRes = fromDt
+			? calcSTDayByDayInterest(loan, fromDt, d)
+			: { total: d * dailySummary.currentDailyTotal };
+		const suggested = Math.round(periodRes.total);
 		setInterestPaidInput(suggested > 0 ? formatIndianNumber(String(suggested)) : '0');
 		applyInterestSplitByShare(suggested > 0 ? String(suggested) : '');
 	};
@@ -676,7 +875,7 @@ function JointLoanSTDetailsPage({
 					? Math.round((d2 - d1) / (1000 * 60 * 60 * 24)) + (addInclusiveDay ? 1 : 0)
 					: 0;
 			setDaysCount(String(diff));
-			syncSuggestedInterestForDays(diff);
+			syncSuggestedInterestForDays(diff, null, nextFrom);
 		}
 	};
 
@@ -734,31 +933,41 @@ function JointLoanSTDetailsPage({
 			setPaymentError('Enter Interest Paid or Principal Paid amount.');
 			return;
 		}
-		if (includePrincipal && prinAmt > maxBalancePrincipal + 0.01) {
+		const editingRowPayment = editingPaymentId
+			? (loan.payments || []).find((p) => p.id === editingPaymentId)
+			: null;
+		const effectiveMaxPrin =
+			maxBalancePrincipal + Number(editingRowPayment?.principalPaid || 0);
+		const effectiveMaxInt =
+			maxBalanceInterest + Number(editingRowPayment?.interestAmount || 0);
+
+		if (!isWriteOffMode && includePrincipal && prinAmt > effectiveMaxPrin + 0.01) {
 			setPaymentError(
-				`Principal Paid cannot exceed Balance Principal (${formatCurrency(maxBalancePrincipal)}).`
+				`Principal Paid cannot exceed Balance Principal (${formatCurrency(effectiveMaxPrin)}).`
 			);
 			return;
 		}
-		if (includeInterest && intAmt > maxBalanceInterest + 0.01) {
+		if (!isWriteOffMode && includeInterest && hasDailyInterestRate && intAmt > effectiveMaxInt + 0.01) {
 			setPaymentError(
-				`Interest Paid cannot exceed Balance Interest (${formatCurrency(maxBalanceInterest)}).`
+				`Interest Paid cannot exceed Balance Interest (${formatCurrency(effectiveMaxInt)}).`
 			);
 			return;
 		}
 		setIsSavingPayment(true);
 		try {
+			const enteredTdsAmt = isWriteOffMode ? 0 : parseCleanNumber(tdsInput);
 			const payload = {
 				paymentDate,
-				fromDate: includeInterest ? fromDate : '',
-				toDate: includeInterest ? toDate : '',
-				daysCount: includeInterest ? (parseInt(daysCount || '0', 10) || 0) : 0,
+				fromDate: !isWriteOffMode && includeInterest ? fromDate : '',
+				toDate: !isWriteOffMode && includeInterest ? toDate : '',
+				daysCount: !isWriteOffMode && includeInterest ? (parseInt(daysCount || '0', 10) || 0) : 0,
 				interestAmount: intAmt,
 				principalPaid: prinAmt,
-				tdsAmount: closeOnSettle ? parseCleanNumber(tdsInput) : 0,
-				payoutDate: '',
+				tdsAmount: enteredTdsAmt,
+				isWriteOff: isWriteOffMode,
+				...(editingPaymentId ? {} : { payoutDate: '' }),
 				remarks: paymentRemarks.trim(),
-				closeLoan: closeOnSettle,
+				closeLoan: isWriteOffMode ? false : closeOnSettle,
 				userRole: userPermissions?.isAdmin ? 'admin' : 'primary',
 				is_super_admin: Boolean(userPermissions?.isAdmin),
 				createdBy: currentUser?.name || currentUser?.employee_code || 'User',
@@ -790,26 +999,62 @@ function JointLoanSTDetailsPage({
 								amount: Number(((intAmt * (secPctsRaw[idx] ?? sa.sharePct)) / 100).toFixed(2)),
 							}));
 			}
-			const res = await api.addJointLoanSTPayment(loan.db_id || loan.id, payload);
+			const res = editingPaymentId
+				? await api.updateJointLoanSTPayment(loan.db_id || loan.id, editingPaymentId, payload)
+				: await api.addJointLoanSTPayment(loan.db_id || loan.id, payload);
 			if (res?.loan) onUpdateLoan(res.loan);
 			setIsPaymentModalOpen(false);
-			notifyFeedback('Collection recorded successfully.');
+			setEditingPaymentId(null);
+			notifyFeedback(editingPaymentId ? 'Collection entry updated.' : 'Collection recorded successfully.');
 			emitLoanEvents();
 		} catch (err) {
-			setPaymentError(err.message || 'Failed to record collection.');
+			setPaymentError(err.message || (editingPaymentId ? 'Failed to update collection.' : 'Failed to record collection.'));
 		} finally {
 			setIsSavingPayment(false);
 		}
 	};
 
 	const handleDeletePayment = async (paymentId) => {
+		setIsDeletingPayment(true);
 		try {
 			const res = await api.deleteJointLoanSTPayment(loan.db_id || loan.id, paymentId);
 			if (res?.loan) onUpdateLoan(res.loan);
+			setPaymentToDelete(null);
 			notifyFeedback('Collection entry removed.');
 			emitLoanEvents();
 		} catch (err) {
 			notifyFeedback(err.message || 'Failed to remove entry.');
+		} finally {
+			setIsDeletingPayment(false);
+		}
+	};
+
+	const handleInlinePayoutDateChange = async (row, nextDateVal) => {
+		const trimmed = String(nextDateVal || '').trim();
+		if (trimmed) {
+			const pDt = parseDDMMYYYYDate(trimmed);
+			const rDt = parseDDMMYYYYDate(row.paymentDate);
+			if (!pDt) {
+				notifyFeedback('Enter a valid Payout Date (dd-mm-yyyy).');
+				return;
+			}
+			if (rDt && pDt < rDt) {
+				notifyFeedback(`Payout Date cannot be earlier than Recd Date (${row.paymentDate}).`);
+				return;
+			}
+		}
+		try {
+			const res = await api.updateJointLoanSTPayment(loan.db_id || loan.id, row.payment.id, {
+				payoutDate: trimmed,
+				createdBy: currentUser?.name || currentUser?.employee_code || 'User',
+				userRole: userPermissions?.isAdmin ? 'admin' : 'primary',
+				isSuperAdmin: Boolean(userPermissions?.isAdmin),
+			});
+			if (res?.loan) onUpdateLoan(res.loan);
+			notifyFeedback(trimmed ? `Payout Date updated to ${trimmed}.` : 'Payout Date cleared.');
+			emitLoanEvents();
+		} catch (err) {
+			notifyFeedback(err.message || 'Failed to update Payout Date.');
 		}
 	};
 
@@ -1225,27 +1470,10 @@ function JointLoanSTDetailsPage({
 		};
 
 		// Day-by-day accrued interest matching elapsed calendar days and principal reductions
-		const prinPaidByDate = {};
-		paymentsList.forEach((p) => {
-			const key = String(p.paymentDate || '').trim();
-			const pPrin = Number(p.principalPaid || 0);
-			if (key && pPrin > 0) {
-				prinPaidByDate[key] = (prinPaidByDate[key] || 0) + pPrin;
-			}
-		});
-
-		let accruedRaw = 0;
-		if (elapsedTotalDays > 0 && ratePerLakh > 0) {
-			let runPrin = totalInitialPrincipal;
-			const cur = new Date(startMid);
-			for (let d = 0; d < elapsedTotalDays && d < 3650; d += 1) {
-				const dStr = toStr(cur);
-				runPrin = Math.max(0, runPrin - (prinPaidByDate[dStr] || 0));
-				accruedRaw += calcSTPartnerDailyInt(Math.max(0, runPrin), ratePerLakh);
-				cur.setDate(cur.getDate() + 1);
-			}
-		}
-		const effectiveAccrued = Number(accruedRaw.toFixed(2));
+		const effectiveAccrued =
+			elapsedTotalDays > 0 && ratePerLakh > 0
+				? calcSTDayByDayInterest(loan, startMid, elapsedTotalDays).total
+				: 0;
 
 		const addDaysMid = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
 
@@ -1302,7 +1530,8 @@ function JointLoanSTDetailsPage({
 			rows.push({
 				key: `pmt-${p.id}`,
 				type: 'paid',
-				days: rowDays,
+				isWriteOff: Boolean(p.isWriteOff),
+				days: p.isWriteOff ? 0 : rowDays,
 				fromDateStr: toStr(pFromMid),
 				toDateStr: toStr(pToMid),
 				paymentDate: p.paymentDate,
@@ -1320,14 +1549,16 @@ function JointLoanSTDetailsPage({
 				payment: p,
 			});
 
-			runningPrincipal = Math.max(0, runningPrincipal - pSplit.totalAmt);
-			runningPriPrincipal = Math.max(0, runningPriPrincipal - pSplit.priAmt);
-			runningSecPrincipals = runningSecPrincipals.map((sp, idx) =>
-				Math.max(0, sp - (pSplit.secAmts[idx] || 0))
-			);
-			if ((rowInt > 0 || explicitTo) && pToMid && pToMid > periodStart) {
-				periodStart = pToMid;
-				hasPriorPeriodEnd = true;
+			if (!p.isWriteOff) {
+				runningPrincipal = Math.max(0, runningPrincipal - pSplit.totalAmt);
+				runningPriPrincipal = Math.max(0, runningPriPrincipal - pSplit.priAmt);
+				runningSecPrincipals = runningSecPrincipals.map((sp, idx) =>
+					Math.max(0, sp - (pSplit.secAmts[idx] || 0))
+				);
+				if ((rowInt > 0 || explicitTo) && pToMid && pToMid > periodStart) {
+					periodStart = pToMid;
+					hasPriorPeriodEnd = true;
+				}
 			}
 		});
 
@@ -1342,6 +1573,8 @@ function JointLoanSTDetailsPage({
 			const dailyPri = calcSTPartnerDailyInt(priPrincipal, ratePerLakh);
 			const dailySecs = secPrins.map((sp) => calcSTPartnerDailyInt(sp, ratePerLakh));
 
+			const activePeriodInt = calcSTDayByDayInterest(loan, openFromMid, remainingDays);
+
 			rows.push({
 				key: `open-${toStr(openFromMid)}-${toStr(endMid)}`,
 				type: 'active',
@@ -1352,10 +1585,10 @@ function JointLoanSTDetailsPage({
 				priPrincipal,
 				secPrincipals: secPrins,
 				dailyTotal,
-				totalInterest: Number((remainingDays * dailyTotal).toFixed(2)),
+				totalInterest: activePeriodInt.total,
 				totalCollected: 0,
-				priInterest: Number((remainingDays * dailyPri).toFixed(2)),
-				secInterests: dailySecs.map((d) => Number((remainingDays * d).toFixed(2))),
+				priInterest: activePeriodInt.pri,
+				secInterests: activePeriodInt.secs,
 			});
 		}
 
@@ -1408,10 +1641,18 @@ function JointLoanSTDetailsPage({
 
 	const maxBalancePrincipal = Math.max(0, Number(scheduleData.activePrincipal || 0));
 	const activeStageRow = scheduleData.rows.find((r) => r.type === 'active');
+	const modalPeriodInterest = useMemo(() => {
+		const d = parseInt(daysCount || '0', 10) || 0;
+		if (d <= 0) return 0;
+		const fDt = parseDDMMYYYYDate(fromDate || loan.loan_date);
+		return fDt
+			? Math.round(calcSTDayByDayInterest(loan, fDt, d).total)
+			: Math.round(d * dailySummary.currentDailyTotal);
+	}, [loan, fromDate, daysCount, dailySummary.currentDailyTotal]);
 	const maxBalanceInterest = Math.max(
 		0,
 		Number(activeStageRow ? activeStageRow.totalInterest : (dailySummary.pendingInterest || 0)),
-		Math.round((parseInt(daysCount || '0', 10) || 0) * dailySummary.currentDailyTotal)
+		modalPeriodInterest
 	);
 
 	// Compute secondary payout balances directly from period split so UI always stays exact
@@ -1513,6 +1754,19 @@ function JointLoanSTDetailsPage({
 							<span>{actionFeedback}</span>
 						</span>
 					)}
+
+					{onEditLoan &&
+						(userPermissions?.isAdmin ||
+							checkLoanMatchesUserPrimary(loan, userPermissions?.primary, availableAccountObjects)) && (
+							<button
+								type="button"
+								onClick={() => onEditLoan(loan)}
+								className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-[12.5px] shadow-2xs transition-all active:scale-95 cursor-pointer"
+							>
+								<span className="material-symbols-outlined text-[16px]">edit</span>
+								<span>Edit</span>
+							</button>
+						)}
 
 					{canEditFacility && (
 						<button
@@ -1752,7 +2006,7 @@ function JointLoanSTDetailsPage({
 			<div className="sticky top-16 z-20 bg-surface/95 backdrop-blur-md pt-2 border-b border-slate-200/80 flex items-center justify-between">
 				<div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
 					{[
-						{ id: 'collections', label: 'Stage-Wise Report', icon: 'timeline', count: scheduleData.rows.length },
+						{ id: 'collections', label: 'Collection Ledger', icon: 'calendar_month', count: paymentsList.length },
 						{ id: 'accounts', label: 'Account Details', icon: 'account_balance_wallet', count: accountsList.length },
 						{ id: 'history', label: 'Loan History', icon: 'history', count: historyList.length },
 					].map((tab) => {
@@ -1783,18 +2037,18 @@ function JointLoanSTDetailsPage({
 				</div>
 			</div>
 
-			{/* TAB 1: Stage-Wise Collection & Settlement Report */}
+			{/* TAB 1: Collection Ledger Table (same style as JointLoan.jsx Repayment Schedule) */}
 			{activeTab === 'collections' && (
 				<div className="flex flex-col gap-space-lg">
 					<div className="bg-surface-container-lowest rounded-2xl shadow-sm ring-1 ring-slate-200/80 overflow-hidden flex flex-col">
 						<div className="px-5 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
 							<div className="flex items-center gap-3">
 								<div className="flex items-center justify-center w-10 h-10 rounded-xl bg-primary/10 text-primary">
-									<span className="material-symbols-outlined text-[20px]">timeline</span>
+									<span className="material-symbols-outlined text-[20px]">calendar_month</span>
 								</div>
 								<div>
 									<h3 className="font-extrabold text-[17px] text-slate-900">
-										Stage-Wise Collection &amp; Settlement Report
+										Collection Entries
 									</h3>
 									<p className="text-[12px] text-slate-500 mt-0.5">
 										Accrues {formatCurrency(dailySummary.currentDailyTotal)} / day ({formatCurrency(scheduleData.ratePerLakh)} per ₹1 Lakh) • {scheduleData.elapsedTotalDays}{' '}
@@ -1811,407 +2065,589 @@ function JointLoanSTDetailsPage({
 										className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary-container hover:bg-primary text-on-primary text-[12.5px] font-bold shadow-xs transition-all active:scale-95 cursor-pointer"
 									>
 										<span className="material-symbols-outlined text-[18px]">add</span>
-										<span>Record Collection</span>
+										<span>Add Entry</span>
+									</button>
+									<button
+										type="button"
+										onClick={() => openPaymentModal(null, { isWriteOffFlow: true })}
+										className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-200 text-amber-800 text-[12.5px] font-bold shadow-2xs transition-all active:scale-95 cursor-pointer"
+									>
+										<span className="material-symbols-outlined text-[18px]">money_off</span>
+										<span>Add Write-Off</span>
 									</button>
 								</div>
 							)}
 						</div>
 
-						{/* Vertical Timeline + 2 Right-Side Boxes (Collected | Settled) */}
-						<div className="p-5 sm:p-6">
-							{(() => {
-								const totalSecPendingAll = payoutSummaryList.reduce(
-									(s, item) => s + Number(item.pendingTotal || 0),
-									0
-								);
-								const anyPayoutAwaitingConfirmAll = payoutSummaryList.some(
-									(item) => Number(item.pendingConfirmationCount || 0) > 0
-								);
-								const recentStages = [...scheduleData.rows].reverse();
+						{(() => {
+							const paidRows = scheduleData.rows.filter((r) => r.type === 'paid');
+							const cashPaidRows = paidRows.filter((r) => !r.isWriteOff);
+							const writeOffRows = paidRows.filter((r) => r.isWriteOff);
+							const orderedPaidRows = [...cashPaidRows, ...writeOffRows];
+							const totalSecPendingAll = payoutSummaryList.reduce(
+								(s, item) => s + Number(item.pendingTotal || 0),
+								0
+							);
+							const anyPayoutAwaitingConfirmAll = payoutSummaryList.some(
+								(item) => Number(item.pendingConfirmationCount || 0) > 0
+							);
 
-								return (
-									<div className="relative border-l-2 border-slate-200 ml-3 sm:ml-4 pl-6 space-y-6 tabular-nums">
-										{recentStages.map((row, idx) => {
-											const stageNo = recentStages.length - idx;
-											const isPaidRow = row.type === 'paid';
-											const linkedPayouts = isPaidRow
-												? payoutsList.filter(
+							const sumPrin = cashPaidRows.reduce((s, r) => s + Number(r.principalPaid || 0), 0);
+							const sumInt = cashPaidRows.reduce((s, r) => s + Number(r.totalInterest || 0), 0);
+							const sumDays = cashPaidRows.reduce(
+								(s, r) => s + (Number(r.totalInterest || 0) > 0 ? Number(r.days || 0) : 0),
+								0
+							);
+							const sumPri = cashPaidRows.reduce(
+								(s, r) => s + Number(r.priPrinPaid || 0) + Number(r.priInterest || 0),
+								0
+							);
+							const getRowNetSecShares = (r) => {
+								const rawTds = Number(r.payment?.tdsAmount || 0);
+								const rawSecInts = (r.secInterests || []).map((v) => Number(v || 0));
+								const secCount = secAccounts.length;
+								const equalTds =
+									rawTds > 0 && secCount > 0
+										? Number((rawTds / secCount).toFixed(2))
+										: 0;
+								return secAccounts.map((_, sIdx) => {
+									const sPrin = Number(r.secPrinShares?.[sIdx] || 0);
+									const sInt = rawSecInts[sIdx] || 0;
+									const sTds = equalTds;
+									const netInt = Math.max(0, Number((sInt - sTds).toFixed(2)));
+									return {
+										sPrin,
+										sInt: netInt,
+										grossInt: sInt,
+										sTds,
+										sTot: Math.max(0, Number((sPrin + sInt - sTds).toFixed(2))),
+									};
+								});
+							};
+
+							const sumSecByAcc = secAccounts.map((_, sIdx) =>
+								cashPaidRows.reduce((s, r) => s + (getRowNetSecShares(r)[sIdx]?.sTot || 0), 0)
+							);
+							const sumTds = cashPaidRows.reduce((s, r) => s + Number(r.payment?.tdsAmount || 0), 0);
+							const woPrin = writeOffRows.reduce((s, r) => s + Number(r.principalPaid || 0), 0);
+							const woInt = writeOffRows.reduce((s, r) => s + Number(r.totalInterest || 0), 0);
+							const woPri = writeOffRows.reduce(
+								(s, r) => s + Number(r.priPrinPaid || 0) + Number(r.priInterest || 0),
+								0
+							);
+							const woSecByAcc = secAccounts.map((_, sIdx) =>
+								writeOffRows.reduce((s, r) => s + (getRowNetSecShares(r)[sIdx]?.sTot || 0), 0)
+							);
+							const totalPrin = Number(loan.amount || 0);
+							const balPrin = Math.max(0, Number((totalPrin - sumPrin).toFixed(2)));
+							const totalAccruedInt = hasDailyInterestRate
+								? Math.max(sumInt, Number(scheduleData.effectiveAccrued || 0))
+								: sumInt;
+							const balInt = hasDailyInterestRate
+								? Math.max(0, Number((totalAccruedInt - sumInt).toFixed(2)))
+								: 0;
+							const totalInt = Number((sumInt + balInt).toFixed(2));
+							const balDays = hasDailyInterestRate
+								? Math.max(0, Number(scheduleData.elapsedTotalDays || 0) - sumDays)
+								: 0;
+							const totalDaysFoot = sumDays + balDays;
+							const balPriPrin = Math.max(0, Number(scheduleData.activePriPrincipal || 0));
+							const balPriInt = Number(((balInt * Number(primarySharePct || 0)) / 100).toFixed(2));
+							const balPri = Number((balPriPrin + balPriInt).toFixed(2));
+							const totalPri = Number((sumPri + balPri).toFixed(2));
+							const balSecByAcc = secAccounts.map((sa, sIdx) => {
+								const sBalPrin = Math.max(0, Number(scheduleData.secSummaries?.[sIdx]?.activePrincipal || 0));
+								const sBalInt = Number(((balInt * Number(sa.sharePct || 0)) / 100).toFixed(2));
+								return Number((sBalPrin + sBalInt).toFixed(2));
+							});
+							const totalSecByAcc = secAccounts.map((_, sIdx) =>
+								Number(((sumSecByAcc[sIdx] || 0) + (balSecByAcc[sIdx] || 0)).toFixed(2))
+							);
+							const recdPct = totalPrin > 0 ? Math.round((sumPrin / totalPrin) * 100) : 0;
+							const balPct = totalPrin > 0 ? Math.round((balPrin / totalPrin) * 100) : 0;
+							const tableColSpan = 9 + Math.max(1, secAccounts.length);
+
+							return (
+								<div className="overflow-x-auto min-h-[220px]">
+									<table className="w-full text-left border-collapse min-w-[960px]">
+										<thead>
+											<tr className="border-b border-slate-200/80 bg-surface-container-low/60 text-slate-600 font-bold text-[11.5px] uppercase tracking-wider">
+												<th className="py-3 px-3 w-14 text-left">#</th>
+												<th className="py-3 px-2.5 text-center w-24 min-w-[96px] whitespace-nowrap">Recd Date</th>
+												<th className="py-3 px-3.5 text-right">Prin</th>
+												<th className="py-3 px-3.5 text-right">Int</th>
+												<th className="py-3 px-3.5 text-center">Days</th>
+												<th className="py-3 px-3.5 text-right">{primaryTag}</th>
+												<th className="py-3 px-3.5 text-center min-w-[165px]">Payout Date</th>
+												{secAccounts.length > 0 ? (
+													secAccounts.map((sa, sIdx) => (
+														<th key={`hdr-sec-${sa.accountName}-${sIdx}`} className="py-3 px-3.5 text-right">
+															{sa.tag}
+														</th>
+													))
+												) : (
+													<th className="py-3 px-3.5 text-right">Sec</th>
+												)}
+												<th className="py-3 px-3.5 text-right">Tds</th>
+												<th className="py-3 px-2 w-16 min-w-[64px] max-w-[64px] text-center sticky right-0 z-10 bg-slate-100/95 text-slate-600 font-bold text-[11px] uppercase tracking-wider border-l border-slate-200/80 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)]">
+													Action
+												</th>
+											</tr>
+										</thead>
+										<tbody className="divide-y divide-slate-100 text-[13px] tabular-nums">
+											{paidRows.length === 0 ? (
+												<tr>
+													<td colSpan={tableColSpan} className="py-14 px-6 text-center">
+														<div className="max-w-sm mx-auto">
+															<div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">
+																<span className="material-symbols-outlined text-[24px]">receipt_long</span>
+															</div>
+															<div className="font-bold text-slate-800 text-[14px]">
+																No collection entries yet
+															</div>
+															<p className="text-[12px] text-slate-500 mt-1">
+																Click <span className="font-bold text-primary">Add Entry</span> above when payment is received from the client (Principal Only, Interest Only, or Both).
+															</p>
+														</div>
+													</td>
+												</tr>
+											) : (
+												orderedPaidRows.map((row, idx) => {
+													const linkedPayouts = payoutsList.filter(
 														(po) => po.paymentId === row.payment.id && po.approvalStatus !== 'REJECTED'
-													)
-												: [];
-											const rowSecShareDue = isPaidRow
-												? Number(
-														(
-															(row.secPrinShares || []).reduce((ss, v) => ss + Number(v || 0), 0) +
-															(row.secInterests || []).reduce((ss, v) => ss + Number(v || 0), 0)
-														).toFixed(2)
-													)
-												: 0;
-											const rowSecSent = linkedPayouts.reduce(
-												(s, po) => s + Number(po.payoutAmount || 0),
-												0
-											);
-											const rowAwaitingConfirm = linkedPayouts.some(
-												(po) => po.approvalStatus === 'PENDING'
-											);
-											const isRowSettled =
-												isPaidRow &&
-												(secAccounts.length === 0 ||
-													rowSecShareDue <= 0.5 ||
-													(linkedPayouts.length > 0
-														? rowSecSent >= rowSecShareDue - 0.5 && !rowAwaitingConfirm
-														: totalSecPendingAll <= 0.5 && !anyPayoutAwaitingConfirmAll));
-											const isPayoutSentAwaitingConfirm =
-												isPaidRow &&
-												!isRowSettled &&
-												((linkedPayouts.length > 0 && rowSecSent >= rowSecShareDue - 0.5 && rowAwaitingConfirm) ||
-													(linkedPayouts.length === 0 && totalSecPendingAll <= 0.5 && anyPayoutAwaitingConfirmAll));
-											const secShareRows = secAccounts.map((sa, sIdx) => ({
-												sa,
-												displayPrin: Number(
-													(isPaidRow ? row.secPrinShares?.[sIdx] : row.secPrincipals?.[sIdx]) || 0
-												),
-												displayInt: Number(row.secInterests?.[sIdx] || 0),
-											}));
-											const settlementPrinAmt = Number(
-												secShareRows.reduce((s, r) => s + r.displayPrin, 0).toFixed(2)
-											);
-											const settlementIntAmt = Number(
-												secShareRows.reduce((s, r) => s + r.displayInt, 0).toFixed(2)
-											);
-											const secShareTagSummary = secAccounts
-												.map((sa) => `${sa.tag} (${sa.sharePct}%)`)
-												.join(' + ');
+													);
+													const netSecRows = getRowNetSecShares(row);
+													const rowSecShareDue = Number(
+														netSecRows.reduce((ss, item) => ss + item.sTot, 0).toFixed(2)
+													);
+													const rowSecSent = linkedPayouts.reduce(
+														(s, po) => s + Number(po.payoutAmount || 0),
+														0
+													);
+													const rowAwaitingConfirm = linkedPayouts.some(
+														(po) => po.approvalStatus === 'PENDING'
+													);
+													const isRowSettled =
+														secAccounts.length === 0 ||
+														rowSecShareDue <= 0.5 ||
+														(linkedPayouts.length > 0
+															? rowSecSent >= rowSecShareDue - 0.5 && !rowAwaitingConfirm
+															: totalSecPendingAll <= 0.5 && !anyPayoutAwaitingConfirmAll);
+													const remainingToSend = Math.max(
+														0,
+														Number((rowSecShareDue - rowSecSent).toFixed(2))
+													);
+													const priTotal = Number(
+														((row.priPrinPaid || 0) + (row.priInterest || 0)).toFixed(2)
+													);
+													const tdsAmt = Number(row.payment?.tdsAmount || 0);
+													const prinAmt = Number(row.principalPaid || 0);
+													const intAmt = Number(row.totalInterest || 0);
+													const showDays = intAmt > 0 && Number(row.days || 0) > 0;
+													const payoutDatesUnique = [
+														...new Set(
+															linkedPayouts.map((po) => po.payoutDate).filter(Boolean)
+														),
+													];
 
-											const nodeStyle = isRowSettled
-												? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-												: isPaidRow
-													? 'bg-blue-50 text-blue-700 border-blue-300'
-													: 'bg-amber-50 text-amber-700 border-amber-300';
-											const nodeIcon = isRowSettled
-												? 'check_circle'
-												: isPaidRow
-													? 'payments'
-													: 'schedule';
-											const remainingToSend = Math.max(0, Number((rowSecShareDue - rowSecSent).toFixed(2)));
-
-											return (
-												<div key={row.key} className="relative group">
-													{/* Leftmost Vertical Timeline Node */}
-													<div
-														className={`absolute -left-[35px] top-4 w-6 h-6 rounded-full flex items-center justify-center border-2 bg-white shadow-2xs transition-transform group-hover:scale-110 ${nodeStyle}`}
-													>
-														<span className="material-symbols-outlined text-[15px]">{nodeIcon}</span>
-													</div>
-
-													{/* Stage Header Strip */}
-													{(() => {
-														const isPrincipalOnlyStage =
-															isPaidRow &&
-															Number(row.totalInterest || 0) <= 0 &&
-															Number(row.principalPaid || 0) > 0;
-														return (
-															<div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-																<div className="flex items-center gap-2 flex-wrap">
-																	<span className="px-2 py-0.5 rounded-md text-[11px] font-extrabold bg-slate-900 text-white">
-																		Stage #{stageNo}
+													return (
+														<tr
+															key={row.key}
+															className={`transition-colors ${
+																row.isWriteOff ? 'bg-amber-50/40 hover:bg-amber-50/70' : 'hover:bg-slate-50/80'
+															}`}
+														>
+															<td className="py-2 px-3 font-bold text-slate-400 text-xs whitespace-nowrap">
+																<div className="inline-flex items-center gap-1.5">
+																	<span>{idx + 1}</span>
+																	{row.payment?.remarks && String(row.payment.remarks).trim() && (
+																		<button
+																			type="button"
+																			onClick={() =>
+																				setReviewEntryModal({
+																					sno: idx + 1,
+																					isWriteOff: row.isWriteOff,
+																					date: row.isWriteOff ? 'Write-Off' : (row.paymentDate || '—'),
+																					prinAmt,
+																					intAmt,
+																					remarks: String(row.payment.remarks).trim(),
+																				})
+																			}
+																			title="View review / remarks"
+																			className="w-5 h-5 inline-flex items-center justify-center rounded-md bg-blue-50 text-blue-600 hover:bg-blue-100 hover:text-blue-700 ring-1 ring-blue-200 transition-colors cursor-pointer"
+																		>
+																			<span className="material-symbols-outlined" style={{fontSize: "16px"}}>receipt</span>
+																		</button>
+																	)}
+																	{row.isWriteOff && (
+																		<span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-amber-100 text-amber-800 ring-1 ring-amber-300">
+																			Write-Off
+																		</span>
+																	)}
+																</div>
+															</td>
+															<td className="py-2 px-3.5 text-center font-semibold text-slate-800 whitespace-nowrap">
+																{row.isWriteOff ? '—' : (row.paymentDate || '—')}
+															</td>
+															<td className="py-2 px-3.5 text-right font-extrabold text-slate-900 whitespace-nowrap">
+																{prinAmt > 0 ? formatCurrency(prinAmt) : '—'}
+															</td>
+															<td className="py-2 px-3.5 text-right font-extrabold text-blue-900 whitespace-nowrap">
+																{intAmt > 0 ? formatCurrency(intAmt) : '—'}
+															</td>
+															<td className="py-2 px-3.5 text-center whitespace-nowrap">
+																{showDays ? (
+																	<span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11.5px] font-extrabold bg-slate-100 text-slate-800">
+																		{row.days}d
 																	</span>
-																	{!isPrincipalOnlyStage && (
-																		<>
-																			<span className="text-[12.5px] font-extrabold text-slate-900">
-																				{row.days} {row.days === 1 ? 'Day' : 'Days'}
-																			</span>
-																			<span className="text-[11.5px] font-medium text-slate-500">
-																				({row.fromDateStr} → {row.toDateStr})
-																			</span>
-																		</>
-																	)}
-																	{idx === 0 && (
-																		<span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-primary/10 text-primary">
-																			Latest
-																		</span>
-																	)}
-																</div>
-																<span className="text-[11px] font-semibold text-slate-500">
-																	Active Principal: <strong className="text-slate-800">{formatCurrency(row.activePrincipal)}</strong>
-																	{row.dailyTotal > 0 ? ` • ${formatCurrency(row.dailyTotal)}/day` : ''}
-																</span>
-															</div>
-														);
-													})()}
-
-													{/* 2 Side-by-Side Boxes: Box 1 (Collected) | Box 2 (Settled) */}
-													<div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-														{/* Box 1: Collected (Client Payment / Period Interest) */}
-														<div
-															className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 transition-shadow hover:shadow-xs ${
-																isPaidRow
-																	? 'bg-blue-50/35 border-blue-200/80'
-																	: 'bg-amber-50/30 border-amber-200/80'
-															}`}
-														>
-															<div className="space-y-2.5">
-																<div className="flex items-center justify-between gap-2">
-																	<div className="flex items-center gap-2">
-																		<span
-																			className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider ${
-																				isPaidRow
-																					? 'bg-blue-100 text-blue-800'
-																					: 'bg-amber-100 text-amber-800'
-																			}`}
-																		>
-																			<span className="material-symbols-outlined" style={{fontSize: "16px"}}>
-																				{isPaidRow ? 'account_balance_wallet' : 'hourglass_top'}
-																			</span>
-																			<span>{isPaidRow ? 'Collected' : 'Pending Collection'}</span>
-																		</span>
-																		{isPaidRow && row.paymentDate && (
-																			<span className="text-[10px] font-bold text-slate-500">
-																				{row.paymentDate}
-																				{Number(row.payment?.tdsAmount || 0) > 0 && (
-																					<span className="ml-1.5 text-amber-700">
-																						• TDS: {formatCurrency(row.payment.tdsAmount)}
-																					</span>
-																				)}
-																			</span>
-																		)}
-																	</div>
-
-																	{isPaidRow && canEditFacility ? (
-																		<button
-																			type="button"
-																			onClick={() => handleDeletePayment(row.payment.id)}
-																			className="w-8 h-8 flex justify-center items-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-																			title="Delete this collection entry"
-																		>
-																			<span className="material-symbols-outlined text-[16px]">delete</span>
-																		</button>
-																	) : !isPaidRow && canEditFacility ? (
-																		<button
-																			type="button"
-																			onClick={() => openPaymentModal()}
-																			className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-primary text-white hover:bg-primary-container transition-all cursor-pointer active:scale-95"
-																		>
-																			<span className="material-symbols-outlined text-[13px]">payments</span>
-																			<span>Collect</span>
-																		</button>
-																	) : null}
-																</div>
-
-																{isPaidRow ? (
-																	<>
-																		<div className="grid grid-cols-2 gap-3 pt-1">
-																			<div className="rounded-xl bg-white/80 border border-blue-100 px-3 py-2.5">
-																				<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-																					Principal Received
-																				</div>
-																				<div className="text-[16px] font-extrabold text-slate-900 leading-tight mt-0.5">
-																					{formatCurrency(row.principalPaid || 0)}
-																				</div>
-																			</div>
-																			<div className="rounded-xl bg-white/80 border border-blue-100 px-3 py-2.5">
-																				<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-																					Interest Received
-																				</div>
-																				<div className="text-[16px] font-extrabold text-blue-900 leading-tight mt-0.5">
-																					{formatCurrency(row.totalInterest || 0)}
-																				</div>
-																			</div>
-																		</div>
-																		<div className="pt-2 border-t border-blue-200/60 flex items-center justify-between gap-2 text-[11.5px]">
-																			<span className="font-bold text-blue-900">
-																				{primaryTag} ({primarySharePct}%)
-																			</span>
-																			<span className="text-slate-600 font-semibold">
-																				Prin {formatCurrency(row.priPrinPaid || 0)} + Int {formatCurrency(row.priInterest || 0)}
-																			</span>
-																		</div>
-																	</>
 																) : (
-																	<div className="grid grid-cols-2 gap-3 pt-1">
-																		<div className="rounded-xl bg-white/80 border border-amber-100 px-3 py-2.5">
-																			<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-																				Balance Principal
-																			</div>
-																			<div className="text-[16px] font-extrabold text-slate-900 leading-tight mt-0.5">
-																				{formatCurrency(row.activePrincipal || 0)}
-																			</div>
-																		</div>
-																		<div className="rounded-xl bg-white/80 border border-amber-100 px-3 py-2.5">
-																			<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-																				Balance Interest
-																			</div>
-																			<div className="text-[16px] font-extrabold text-amber-800 leading-tight mt-0.5">
-																				{formatCurrency(row.totalInterest || 0)}
-																			</div>
-																		</div>
+																	<span className="text-slate-400">—</span>
+																)}
+															</td>
+															<td className="py-2 px-3.5 text-right whitespace-nowrap">
+																<div className="font-extrabold text-slate-900">
+																	{formatCurrency(priTotal)}
+																</div>
+																{prinAmt > 0 && intAmt > 0 && (
+																	<div className="text-[9px] text-slate-400 font-semibold">
+																		{formatCurrency(row.priPrinPaid || 0)} + {formatCurrency(row.priInterest || 0)}
 																	</div>
 																)}
-															</div>
-														</div>
+															</td>
+															<td className="py-2 px-3 text-center whitespace-nowrap">
+																{row.isWriteOff || secAccounts.length === 0 ? (
+																	<span className="text-slate-400">—</span>
+																) : (() => {
+																	const currentPayoutDate =
+																		payoutDatesUnique[0] || row.payment?.payoutDate || '';
+																	const todayStr = getTodayDDMMYYYY();
+																	const recdDt = parseDDMMYYYYDate(row.paymentDate);
+																	const todayDt = parseDDMMYYYYDate(todayStr);
+																	const isTodayPastOfRecd = Boolean(
+																		recdDt && todayDt && todayDt < recdDt
+																	);
+																	const payoutSuggestions =
+																		canEditFacility && !isRowSettled && row.paymentDate
+																			? [
+																					{
+																						date: row.paymentDate,
+																						label: 'Same Day',
+																						badgeClass:
+																							'bg-blue-50 text-blue-700 ring-1 ring-blue-200',
+																					},
+																					{
+																						date: addDaysToDDMMYYYY(row.paymentDate, 1),
+																						label: 'Next Day',
+																						badgeClass:
+																							'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200',
+																					},
+																					{
+																						date: todayStr,
+																						label: 'Today',
+																						badgeClass:
+																							'bg-amber-50 text-amber-800 ring-1 ring-amber-200',
+																						disabled: isTodayPastOfRecd,
+																						tooltip: isTodayPastOfRecd
+																							? `Today (${todayStr}) is earlier than Recd Date (${row.paymentDate})`
+																							: '',
+																					},
+																				]
+																			: null;
 
-														{/* Box 2: Settled (Secondary Lender Share Payout — shown only after collection) */}
-														{isPaidRow && (
-														<div
-															className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 transition-shadow hover:shadow-xs ${
-																isRowSettled
-																	? 'bg-emerald-50/35 border-emerald-200/80'
-																	: isPaidRow
-																		? 'bg-amber-50/40 border-amber-200/90'
-																		: 'bg-slate-50/70 border-slate-200/80'
-															}`}
-														>
-															<div className="space-y-2.5">
-																<div className="flex items-center justify-between gap-2">
-																	<div className="flex items-center gap-2 flex-wrap">
-																		<span
-																			className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider ${
-																				isRowSettled
-																					? 'bg-emerald-100 text-emerald-800'
-																					: isPaidRow
-																						? 'bg-amber-100 text-amber-800'
-																						: 'bg-slate-200/80 text-slate-600'
-																			}`}
-																		>
-																			<span className="material-symbols-outlined" style={{fontSize: "16px"}}>
-																				{isRowSettled ? 'verified' : isPaidRow ? 'hourglass_top' : 'send'}
-																			</span>
-																			<span>
-																				{isRowSettled
-																					? 'Settled'
-																					: isPayoutSentAwaitingConfirm
-																						? 'Awaiting Confirm'
-																						: isPaidRow
-																							? 'Settlement Pending'
-																							: 'Settlement Waiting'}
-																			</span>
-																		</span>
-																		{secAccounts.length > 0 && (
-																			<span
-																				className={`text-[10px] font-bold ${
+																	return (
+																		<div className="inline-flex flex-col items-center justify-center">
+																			<EditableDateCell
+																				id={`st-payout-${row.payment.id}`}
+																				value={currentPayoutDate}
+																				minDate={row.paymentDate || loan.loan_date || ''}
+																				minDateLabel="Recd Date"
+																				disabled={!canEditFacility || isRowSettled}
+																				tooltip={
 																					isRowSettled
-																						? 'text-emerald-700/80'
-																						: isPaidRow
-																							? 'text-amber-700/80'
-																							: 'text-slate-500'
-																				}`}
-																			>
-																				{secShareTagSummary}
-																			</span>
-																		)}
-																	</div>
-
-																	{isPaidRow &&
-																		canEditFacility &&
-																		secAccounts.length > 0 &&
-																		remainingToSend > 0.5 &&
-																		!isRowSettled && (
-																			<button
-																				type="button"
-																				onClick={() => openPayoutModal({ linkedPayment: row.payment })}
-																				className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-600 hover:bg-amber-700 text-white transition-all cursor-pointer active:scale-95"
-																			>
-																				<span className="material-symbols-outlined text-[13px]">send</span>
-																				<span>Send Payout</span>
-																			</button>
-																		)}
-																</div>
-
-																{secAccounts.length === 0 ? (
-																	<div className="text-[12px] text-slate-500 font-medium py-2">
-																		No secondary lenders allocated — primary partner receives 100%.
+																						? 'Payout is settled — cannot be edited'
+																						: `Payout date cannot be earlier than Recd Date (${row.paymentDate})`
+																				}
+																				suggestions={payoutSuggestions}
+																				openUpward="auto"
+																				align="right"
+																				placeholder="dd-mm-yyyy"
+																				onChange={(newVal) =>
+																					handleInlinePayoutDateChange(row, newVal)
+																				}
+																			/>
+																		</div>
+																	);
+																})()}
+															</td>
+															{secAccounts.length === 0 ? (
+																<td className="py-2 px-3.5 text-right whitespace-nowrap">
+																	<span className="text-slate-400">—</span>
+																</td>
+															) : (
+																secAccounts.map((sa, sIdx) => {
+																	const item = netSecRows[sIdx] || { sPrin: 0, sInt: 0, sTot: 0, sTds: 0 };
+																	return (
+																		<td
+																			key={`cell-sec-${row.key}-${sa.accountName}-${sIdx}`}
+																			className="py-2 px-3.5 text-right whitespace-nowrap"
+																			title={
+																				item.sTds > 0
+																					? `Gross Int: ${formatCurrency(item.grossInt)} - TDS: ${formatCurrency(item.sTds)}`
+																					: ''
+																			}
+																		>
+																			<div className="font-extrabold text-purple-900">
+																				{formatCurrency(item.sTot)}
+																			</div>
+																			{item.sPrin > 0 && item.sInt > 0 && (
+																				<div className="text-[9px] text-slate-400 font-semibold">
+																					{formatCurrency(item.sPrin)} + {formatCurrency(item.sInt)}
+																				</div>
+																			)}
+																		</td>
+																	);
+																})
+															)}
+															<td className="py-2 px-3.5 text-right font-bold text-slate-700 whitespace-nowrap">
+																{tdsAmt > 0 ? formatCurrency(tdsAmt) : '—'}
+															</td>
+															<td className="py-2 px-2 text-center sticky right-0 z-10 bg-white border-l border-slate-100 whitespace-nowrap">
+																{canEditFacility ? (
+																	<div className="inline-flex items-center justify-center gap-0.5">
+																		<button
+																			type="button"
+																			onClick={() => openEditPaymentModal(row)}
+																			className="w-7 h-7 inline-flex justify-center items-center rounded-lg text-slate-400 hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer"
+																			title="Edit this entry"
+																		>
+																			<span className="material-symbols-outlined text-[15px]">edit</span>
+																		</button>
+																		<button
+																			type="button"
+																			onClick={() =>
+																				setPaymentToDelete({
+																					id: row.payment.id,
+																					sno: idx + 1,
+																					isWriteOff: row.isWriteOff,
+																					date: row.isWriteOff ? 'Write-Off' : (row.paymentDate || '—'),
+																					prinAmt,
+																					intAmt,
+																				})
+																			}
+																			className="w-7 h-7 inline-flex justify-center items-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+																			title="Delete this entry"
+																		>
+																			<span className="material-symbols-outlined text-[15px]">delete</span>
+																		</button>
 																	</div>
 																) : (
-																	<>
-																		<div className="grid grid-cols-2 gap-3 pt-1">
-																			<div
-																				className={`rounded-xl bg-white/80 border px-3 py-2.5 ${
-																					isRowSettled
-																						? 'border-emerald-100'
-																						: isPaidRow
-																							? 'border-amber-100'
-																							: 'border-slate-200/80'
-																				}`}
-																			>
-																				<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-																					Principal
-																				</div>
-																				<div className="text-[16px] font-extrabold text-slate-900 leading-tight mt-0.5">
-																					{formatCurrency(settlementPrinAmt)}
-																				</div>
-																			</div>
-																			<div
-																				className={`rounded-xl bg-white/80 border px-3 py-2.5 ${
-																					isRowSettled
-																						? 'border-emerald-100'
-																						: isPaidRow
-																							? 'border-amber-100'
-																							: 'border-slate-200/80'
-																				}`}
-																			>
-																				<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-																					Interest
-																				</div>
-																				<div
-																					className={`text-[16px] font-extrabold leading-tight mt-0.5 ${
-																						isRowSettled
-																							? 'text-emerald-900'
-																							: isPaidRow
-																								? 'text-amber-800'
-																								: 'text-slate-700'
-																					}`}
-																				>
-																					{formatCurrency(settlementIntAmt)}
-																				</div>
-																			</div>
-																		</div>
-
-																		{secShareRows.length > 1 && (
-																			<div
-																				className={`pt-2 border-t space-y-1 text-[11.5px] ${
-																					isRowSettled
-																						? 'border-emerald-200/60'
-																						: isPaidRow
-																							? 'border-amber-200/60'
-																							: 'border-slate-200/70'
-																				}`}
-																			>
-																				{secShareRows.map(({ sa, displayPrin, displayInt }, sIdx) => (
-																					<div
-																						key={`box2-sec-${row.key}-${sIdx}`}
-																						className="flex items-center justify-between gap-2"
-																					>
-																						<span
-																							className={`font-bold ${
-																								isRowSettled
-																									? 'text-emerald-900'
-																									: isPaidRow
-																										? 'text-amber-900'
-																										: 'text-slate-700'
-																							}`}
-																						>
-																							{sa.tag} ({sa.sharePct}%)
-																						</span>
-																						<span className="text-slate-600 font-semibold">
-																							Prin {formatCurrency(displayPrin)} + Int {formatCurrency(displayInt)}
-																						</span>
-																					</div>
-																				))}
-																			</div>
-																		)}
-																	</>
+																	<span className="text-slate-300">—</span>
 																)}
-															</div>
-														</div>
-														)}
+															</td>
+														</tr>
+													);
+												})
+											)}
+										</tbody>
+										<tfoot>
+											{/* 1. Total Row */}
+											<tr className="border-t-2 border-slate-300 bg-slate-50 font-bold text-[12.5px] text-slate-800 tabular-nums">
+												<td colSpan={2} className="py-3.5 px-3 text-left font-extrabold text-slate-900 text-[12px] whitespace-nowrap">
+													<div className="inline-flex items-center gap-1.5">
+														<span className="text-slate-500">Σ</span>
+														<span>Total</span>
 													</div>
-												</div>
-											);
-										})}
-									</div>
-								);
-							})()}
-						</div>
+												</td>
+												<td className="py-3.5 px-3.5 text-right font-black text-[13.5px] text-slate-900 whitespace-nowrap">
+													{formatCurrency(totalPrin)}
+												</td>
+												<td className="py-3.5 px-3.5 text-right font-black text-[13px] text-slate-800 whitespace-nowrap">
+													{formatCurrency(totalInt)}
+												</td>
+												<td className="py-3.5 px-3.5 text-center font-bold text-slate-700 whitespace-nowrap">
+													{totalDaysFoot > 0 ? `${totalDaysFoot}d` : '—'}
+												</td>
+												<td className="py-3.5 px-3.5 text-right font-black text-[13px] text-blue-900 whitespace-nowrap">
+													{formatCurrency(totalPri)}
+												</td>
+												<td className="py-3.5 px-3.5 text-center text-slate-400 font-semibold text-[11px]">
+													—
+												</td>
+												{secAccounts.length > 0 ? (
+													totalSecByAcc.map((sTot, sIdx) => {
+														const purpleShades = ['text-purple-900', 'text-violet-900', 'text-fuchsia-900'];
+														const shade = purpleShades[sIdx % purpleShades.length];
+														return (
+															<td
+																key={`tot-sec-${sIdx}`}
+																className={`py-3.5 px-3.5 text-right font-black text-[13px] ${shade} whitespace-nowrap`}
+															>
+																{formatCurrency(sTot)}
+															</td>
+														);
+													})
+												) : (
+													<td className="py-3.5 px-3.5 text-right text-slate-400">—</td>
+												)}
+												<td className="py-3.5 px-3.5 text-right font-black text-[12.5px] text-amber-900 whitespace-nowrap">
+													{sumTds > 0 ? (
+														<span className="bg-amber-100/70 px-2 py-0.5 rounded ring-1 ring-amber-300">
+															{formatCurrency(sumTds)}
+														</span>
+													) : (
+														'—'
+													)}
+												</td>
+												<td className="sticky right-0 z-10 bg-slate-50 border-l border-slate-200/80 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] py-3.5 px-1 text-center whitespace-nowrap w-16 min-w-[64px] max-w-[64px]"></td>
+											</tr>
+
+											{/* 2. Total Received Row */}
+											<tr className="border-t border-emerald-200 bg-emerald-50/50 font-bold text-[12.5px] text-emerald-950 tabular-nums">
+												<td colSpan={2} className="py-3.5 px-3 text-left font-extrabold text-emerald-800 text-[12px] whitespace-nowrap">
+													<div className="inline-flex items-center gap-1.5">
+														<span className="material-symbols-outlined text-[16px] text-emerald-600 align-middle">
+															check_circle
+														</span>
+														<span>Total Received</span>
+														<span className="inline-flex items-center px-2 rounded-lg text-[10.5px] font-extrabold bg-emerald-100 text-emerald-800 ring-1 ring-emerald-300">
+															{recdPct}%
+														</span>
+													</div>
+												</td>
+												<td className="py-3.5 px-3.5 text-right font-black text-[13.5px] text-emerald-700 whitespace-nowrap">
+													{formatCurrency(sumPrin)}
+												</td>
+												<td className="py-3.5 px-3.5 text-right font-black text-[13px] text-emerald-700 whitespace-nowrap">
+													{formatCurrency(sumInt)}
+												</td>
+												<td className="py-3.5 px-3.5 text-center font-bold text-emerald-800 whitespace-nowrap">
+													{sumDays > 0 ? `${sumDays}d` : '—'}
+												</td>
+												<td className="py-3.5 px-3.5 text-right font-black text-[13px] text-emerald-800 whitespace-nowrap">
+													{formatCurrency(sumPri)}
+												</td>
+												<td className="py-3.5 px-3.5 text-center text-slate-400 font-semibold text-[11px]">
+													—
+												</td>
+												{secAccounts.length > 0 ? (
+													sumSecByAcc.map((sSum, sIdx) => (
+														<td
+															key={`recd-sec-${sIdx}`}
+															className="py-3.5 px-3.5 text-right font-black text-[13px] text-emerald-700 whitespace-nowrap"
+														>
+															{formatCurrency(sSum)}
+														</td>
+													))
+												) : (
+													<td className="py-3.5 px-3.5 text-right text-slate-400">—</td>
+												)}
+												<td className="py-3.5 px-3.5 text-right font-black text-[12.5px] text-emerald-900 whitespace-nowrap">
+													{sumTds > 0 ? (
+														<span className="bg-emerald-100/70 px-2 py-0.5 rounded ring-1 ring-emerald-300">
+															{formatCurrency(sumTds)}
+														</span>
+													) : (
+														'—'
+													)}
+												</td>
+												<td className="sticky right-0 z-10 bg-[#f0fdf4] border-l border-emerald-200 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] py-3.5 px-1 text-center whitespace-nowrap w-16 min-w-[64px] max-w-[64px]"></td>
+											</tr>
+
+											{/* 2b. Total Write-Off Row (shown when write-off entries exist; not deducted from Total Balance) */}
+											{writeOffRows.length > 0 && (
+												<tr className="border-t border-amber-200 bg-amber-50/50 font-bold text-[12.5px] text-amber-950 tabular-nums">
+													<td colSpan={2} className="py-3.5 px-3 text-left font-extrabold text-amber-800 text-[12px] whitespace-nowrap">
+														<div className="inline-flex items-center gap-1.5">
+															<span className="material-symbols-outlined text-[16px] text-amber-600 align-middle">
+																money_off
+															</span>
+															<span>Total Write-Off</span>
+														</div>
+													</td>
+													<td className="py-3.5 px-3.5 text-right font-black text-[13.5px] text-amber-800 whitespace-nowrap">
+														{formatCurrency(woPrin)}
+													</td>
+													<td className="py-3.5 px-3.5 text-right font-black text-[13px] text-amber-800 whitespace-nowrap">
+														{formatCurrency(woInt)}
+													</td>
+													<td className="py-3.5 px-3.5 text-center text-slate-400 font-semibold text-[11px]">
+														—
+													</td>
+													<td className="py-3.5 px-3.5 text-right font-black text-[13px] text-amber-800 whitespace-nowrap">
+														{formatCurrency(woPri)}
+													</td>
+													<td className="py-3.5 px-3.5 text-center text-slate-400 font-semibold text-[11px]">
+														—
+													</td>
+													{secAccounts.length > 0 ? (
+														woSecByAcc.map((sWo, sIdx) => (
+															<td
+																key={`wo-sec-${sIdx}`}
+																className="py-3.5 px-3.5 text-right font-black text-[13px] text-amber-800 whitespace-nowrap"
+															>
+																{formatCurrency(sWo)}
+															</td>
+														))
+													) : (
+														<td className="py-3.5 px-3.5 text-right text-slate-400">—</td>
+													)}
+													<td className="py-3.5 px-3.5 text-right text-slate-400 font-semibold text-[11px]">
+														—
+													</td>
+													<td className="sticky right-0 z-10 bg-amber-50 border-l border-amber-200 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] py-3.5 px-1 text-center whitespace-nowrap w-16 min-w-[64px] max-w-[64px]"></td>
+												</tr>
+											)}
+
+											{/* 3. Total Balance Row */}
+											<tr className="border-t border-rose-200 bg-rose-50/50 font-bold text-[12.5px] text-rose-950 tabular-nums">
+												<td colSpan={2} className="py-3.5 px-3 text-left font-extrabold text-rose-800 text-[12px] whitespace-nowrap">
+													<div className="inline-flex items-center gap-1.5">
+														<span className="material-symbols-outlined text-[16px] text-rose-600 align-middle">
+															pending
+														</span>
+														<span>Total Balance</span>
+														<span className="inline-flex items-center px-2 rounded-lg text-[10.5px] font-extrabold bg-rose-100 text-rose-800 ring-1 ring-rose-300">
+															{balPct}%
+														</span>
+													</div>
+												</td>
+												<td className="py-3.5 px-3.5 text-right font-black text-[13.5px] text-rose-700 whitespace-nowrap">
+													{formatCurrency(balPrin)}
+												</td>
+												<td className="py-3.5 px-3.5 text-right font-black text-[13px] text-rose-700 whitespace-nowrap">
+													{formatCurrency(balInt)}
+												</td>
+												<td className="py-3.5 px-3.5 text-center font-bold text-rose-800 whitespace-nowrap">
+													{balDays > 0 ? `${balDays}d` : '—'}
+												</td>
+												<td className="py-3.5 px-3.5 text-right font-black text-[13px] text-rose-800 whitespace-nowrap">
+													{formatCurrency(balPri)}
+												</td>
+												<td className="py-3.5 px-3.5 text-center text-slate-400 font-semibold text-[11px]">
+													—
+												</td>
+												{secAccounts.length > 0 ? (
+													balSecByAcc.map((sBal, sIdx) => (
+														<td
+															key={`bal-sec-${sIdx}`}
+															className="py-3.5 px-3.5 text-right font-black text-[13px] text-rose-700 whitespace-nowrap"
+														>
+															{formatCurrency(sBal)}
+														</td>
+													))
+												) : (
+													<td className="py-3.5 px-3.5 text-right text-slate-400">—</td>
+												)}
+												<td className="py-3.5 px-3.5 text-right text-rose-400 font-semibold text-[11px]">
+													—
+												</td>
+												<td className="sticky right-0 z-10 bg-[#fff1f2] border-l border-rose-200 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] py-3.5 px-1 text-center whitespace-nowrap w-16 min-w-[64px] max-w-[64px]"></td>
+											</tr>
+										</tfoot>
+									</table>
+								</div>
+							);
+						})()}
 
 						{/* Consolidated / Direct Payouts not linked to a single stage */}
 						{(() => {
@@ -2444,9 +2880,19 @@ function JointLoanSTDetailsPage({
 					>
 						<div className="px-4 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
 							<div>
-								<h3 className="font-bold text-[17px] text-slate-900">Record ST Collection</h3>
+								<h3 className="font-bold text-[17px] text-slate-900">
+									{editingPaymentId
+										? isWriteOffMode
+											? 'Edit Write-Off'
+											: 'Edit ST Collection'
+										: isWriteOffMode
+											? 'Record Write-Off'
+											: 'Record ST Collection'}
+								</h3>
 								<p className="text-[12px] text-slate-500">
-									Daily interest: {formatCurrency(dailySummary.currentDailyTotal)} / day ({formatCurrency(scheduleData.ratePerLakh)} per ₹1 Lakh)
+									{isWriteOffMode
+										? 'Discount principal/interest for the client (not reduced from Total Balance)'
+										: `Daily interest: ${formatCurrency(dailySummary.currentDailyTotal)} / day (${formatCurrency(scheduleData.ratePerLakh)} per ₹1 Lakh)`}
 								</p>
 							</div>
 							<button
@@ -2459,6 +2905,7 @@ function JointLoanSTDetailsPage({
 						</div>
 
 						<form onSubmit={handleSubmitPayment} className="p-6 space-y-4 text-[13px] overflow-y-auto overscroll-contain flex-1 min-h-0">
+							{!isWriteOffMode ? (
 							<div>
 								<label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1.5">
 									Collection Type
@@ -2488,17 +2935,25 @@ function JointLoanSTDetailsPage({
 									})}
 								</div>
 							</div>
+							) : (
+								<div className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[12px] font-semibold flex items-center gap-2">
+									<span className="material-symbols-outlined text-[16px] text-amber-600 shrink-0">money_off</span>
+									<span>Enter Principal and/or Interest write-off amount. This discount is not reduced from Total Balance.</span>
+								</div>
+							)}
 
 							{(() => {
 								const renderPrincipalPaidField = (heightClass = 'h-10') => (
 									<div>
 										<div className="flex items-center justify-between mb-1">
 											<label className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-												Principal Paid (₹)
+												{isWriteOffMode ? 'Principal Write-Off (₹)' : 'Principal Paid (₹)'}
 											</label>
-											<span className="text-[10.5px] font-semibold text-slate-400">
-												Max: {formatCurrency(maxBalancePrincipal)}
-											</span>
+											{!isWriteOffMode && (
+												<span className="text-[10.5px] font-semibold text-slate-400">
+													Max: {formatCurrency(maxBalancePrincipal)}
+												</span>
+											)}
 										</div>
 										<div className="relative">
 											<span className="absolute left-3 top-2.5 text-slate-400 font-bold">₹</span>
@@ -2516,6 +2971,7 @@ function JointLoanSTDetailsPage({
 
 								return (
 									<>
+										{!isWriteOffMode && (
 										<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
 											<div>
 												<label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
@@ -2558,9 +3014,12 @@ function JointLoanSTDetailsPage({
 												</div>
 											)}
 										</div>
+										)}
 
 										{collectionType !== 'principal_only' && (
 											<>
+												{!isWriteOffMode && (
+												<>
 												<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
 													<div>
 														<label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
@@ -2568,6 +3027,8 @@ function JointLoanSTDetailsPage({
 														</label>
 														<EditableDateCell
 															value={fromDate}
+															minDate={loan.loan_date || ''}
+															minDateLabel="loan date"
 															onChange={(val) => {
 																setFromDate(val);
 																recalculatePeriodDays(val, toDate);
@@ -2583,6 +3044,8 @@ function JointLoanSTDetailsPage({
 														</label>
 														<EditableDateCell
 															value={toDate}
+															minDate={fromDate || loan.loan_date || ''}
+															minDateLabel="From Date"
 															onChange={(val) => {
 																setToDate(val);
 																recalculatePeriodDays(fromDate, val);
@@ -2614,16 +3077,20 @@ function JointLoanSTDetailsPage({
 														</span>
 													</div>
 												)}
+												</>
+												)}
 
 												<div className={`grid grid-cols-1 ${collectionType === 'both' ? 'sm:grid-cols-2' : ''} gap-3`}>
 													<div>
 														<div className="flex items-center justify-between mb-1">
 															<label className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-																Interest Paid (₹)
+																{isWriteOffMode ? 'Interest Write-Off (₹)' : 'Interest Paid (₹)'}
 															</label>
-															<span className="text-[10.5px] font-semibold text-slate-400">
-																Max: {formatCurrency(maxBalanceInterest)}
-															</span>
+															{!isWriteOffMode && hasDailyInterestRate && (
+																<span className="text-[10.5px] font-semibold text-slate-400">
+																	Max: {formatCurrency(maxBalanceInterest)}
+																</span>
+															)}
 														</div>
 														<div className="relative">
 															<span className="absolute left-3 top-2.5 text-slate-400 font-bold">₹</span>
@@ -2645,25 +3112,39 @@ function JointLoanSTDetailsPage({
 								);
 							})()}
 
-							<div className={`grid grid-cols-1 ${closeOnSettle ? 'sm:grid-cols-2' : ''} gap-3`}>
-								{closeOnSettle && (
-									<div>
-										<label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
-											TDS (₹) (Optional)
-										</label>
-										<div className="relative">
-											<span className="absolute left-3 top-2.5 text-slate-400 font-bold">₹</span>
-											<input
-												type="text"
-												inputMode="decimal"
-												value={tdsInput}
-												onChange={(e) => setTdsInput(formatIndianNumber(sanitizeDecimalInput(e.target.value)))}
-												placeholder="0"
-												className="w-full h-[42px] pl-7 pr-3 rounded-xl border border-slate-200 font-bold text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-primary/20"
-											/>
+							<div className={`grid grid-cols-1 ${!isWriteOffMode && (collectionType !== 'principal_only' || closeOnSettle) ? 'sm:grid-cols-2' : ''} gap-3`}>
+								{!isWriteOffMode && (collectionType !== 'principal_only' || closeOnSettle) && (() => {
+									const curTds = parseCleanNumber(tdsInput);
+									const secCount = secAccounts.length;
+									const perSecTds = curTds > 0 && secCount > 0 ? Number((curTds / secCount).toFixed(2)) : 0;
+									return (
+										<div>
+											<div className="flex items-center justify-between mb-1">
+												<label className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+													TDS (₹) (Optional)
+												</label>
+												{secCount > 1 && curTds > 0 && (
+													<span className="text-[10.5px] font-semibold text-slate-400">
+														{formatCurrency(perSecTds)} / partner
+													</span>
+												)}
+											</div>
+											<div className="relative">
+												<span className="absolute left-3 top-2.5 text-slate-400 font-bold">₹</span>
+												<input
+													type="text"
+													inputMode="decimal"
+													value={tdsInput}
+													onChange={(e) =>
+														setTdsInput(formatIndianNumber(sanitizeDecimalInput(e.target.value)))
+													}
+													placeholder="0"
+													className="w-full h-[42px] pl-7 pr-3 rounded-xl border border-slate-200 font-bold text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-primary/20"
+												/>
+											</div>
 										</div>
-									</div>
-								)}
+									);
+								})()}
 								<div>
 									<label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
 										Remarks
@@ -2678,15 +3159,17 @@ function JointLoanSTDetailsPage({
 								</div>
 							</div>
 
-							<label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
-								<input
-									type="checkbox"
-									checked={closeOnSettle}
-									onChange={(e) => handleToggleCloseOnSettle(e.target.checked)}
-									className="rounded border-slate-300 text-primary focus:ring-primary/20"
-								/>
-								<span>Mark this Joint Loan (ST) as Closed after saving</span>
-							</label>
+							{!isWriteOffMode && (
+								<label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+									<input
+										type="checkbox"
+										checked={closeOnSettle}
+										onChange={(e) => handleToggleCloseOnSettle(e.target.checked)}
+										className="rounded border-slate-300 text-primary focus:ring-primary/20"
+									/>
+									<span>Mark this Joint Loan (ST) as Closed after saving</span>
+								</label>
+							)}
 
 							{paymentError && (
 								<div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
@@ -2697,7 +3180,10 @@ function JointLoanSTDetailsPage({
 							<div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
 								<button
 									type="button"
-									onClick={() => setIsPaymentModalOpen(false)}
+									onClick={() => {
+										setIsPaymentModalOpen(false);
+										setEditingPaymentId(null);
+									}}
 									className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
 								>
 									Cancel
@@ -2707,7 +3193,13 @@ function JointLoanSTDetailsPage({
 									disabled={isSavingPayment}
 									className="px-5 py-2 rounded-xl text-xs font-bold bg-primary-container hover:bg-primary text-on-primary shadow-sm transition-all cursor-pointer disabled:opacity-60"
 								>
-									{isSavingPayment ? 'Saving...' : 'Save Collection'}
+									{isSavingPayment
+										? 'Saving...'
+										: editingPaymentId
+											? 'Save Changes'
+											: isWriteOffMode
+												? 'Save Write-Off'
+												: 'Save Collection'}
 								</button>
 							</div>
 						</form>
@@ -2938,6 +3430,136 @@ function JointLoanSTDetailsPage({
 				</div>
 			)}
 
+			{/* Entry Review / Remarks Modal */}
+			{reviewEntryModal && (
+				<div
+					className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm overscroll-contain"
+					onClick={() => setReviewEntryModal(null)}
+				>
+					<div
+						className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl ring-1 ring-slate-200 space-y-4"
+						onClick={(e) => e.stopPropagation()}
+					>
+						<div className="flex items-center justify-between pb-3 border-b border-slate-100">
+							<div className="flex items-center gap-2">
+								<div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
+									<span className="material-symbols-outlined text-[18px]">rate_review</span>
+								</div>
+								<div>
+									<h3 className="font-extrabold text-[15px] text-slate-900">
+										{reviewEntryModal.isWriteOff
+											? `Write-Off #${reviewEntryModal.sno} Review`
+											: `Entry #${reviewEntryModal.sno} Review`}
+									</h3>
+									<p className="text-[11.5px] text-slate-500">
+										{reviewEntryModal.date}
+										{reviewEntryModal.prinAmt > 0 ? ` • Prin: ${formatCurrency(reviewEntryModal.prinAmt)}` : ''}
+										{reviewEntryModal.intAmt > 0 ? ` • Int: ${formatCurrency(reviewEntryModal.intAmt)}` : ''}
+									</p>
+								</div>
+							</div>
+							<button
+								type="button"
+								onClick={() => setReviewEntryModal(null)}
+								className="w-8 h-8 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+							>
+								<span className="material-symbols-outlined text-[18px]">close</span>
+							</button>
+						</div>
+
+						<div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-[13px] font-medium text-slate-800 whitespace-pre-wrap leading-relaxed">
+							{reviewEntryModal.remarks}
+						</div>
+
+						<div className="flex justify-end pt-1">
+							<button
+								type="button"
+								onClick={() => setReviewEntryModal(null)}
+								className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+							>
+								Close
+							</button>
+						</div>
+					</div>
+				</div>
+			)}
+
+			{/* Delete Collection Entry Confirmation Card */}
+			{paymentToDelete && (
+				<div
+					className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm overscroll-contain"
+					onClick={() => !isDeletingPayment && setPaymentToDelete(null)}
+				>
+					<div
+						className="bg-white rounded-2xl max-w-md w-full shadow-2xl ring-1 ring-slate-200 overflow-hidden"
+						onClick={(e) => e.stopPropagation()}
+					>
+						<div className="p-6 pb-4">
+							<div className="flex items-start gap-4">
+								<div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+									<span className="material-symbols-outlined text-[26px]">delete_forever</span>
+								</div>
+								<div>
+									<h3 className="font-extrabold text-[16px] text-slate-900">
+										{paymentToDelete.isWriteOff
+											? `Delete Write-Off #${paymentToDelete.sno}?`
+											: `Delete Collection Entry #${paymentToDelete.sno}?`}
+									</h3>
+									<p className="text-[12.5px] text-slate-500 mt-1 leading-relaxed">
+										This will permanently remove this entry and recalculate the loan balances.
+									</p>
+								</div>
+							</div>
+
+							<div className="mt-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5 text-[12.5px]">
+								<div className="flex items-center justify-between">
+									<span className="text-slate-500 font-semibold">
+										{paymentToDelete.isWriteOff ? 'Type' : 'Recd Date'}
+									</span>
+									<span className="font-bold text-slate-900">{paymentToDelete.date}</span>
+								</div>
+								{paymentToDelete.prinAmt > 0 && (
+									<div className="flex items-center justify-between">
+										<span className="text-slate-500 font-semibold">Principal</span>
+										<span className="font-extrabold text-slate-900">
+											{formatCurrency(paymentToDelete.prinAmt)}
+										</span>
+									</div>
+								)}
+								{paymentToDelete.intAmt > 0 && (
+									<div className="flex items-center justify-between">
+										<span className="text-slate-500 font-semibold">Interest</span>
+										<span className="font-extrabold text-blue-900">
+											{formatCurrency(paymentToDelete.intAmt)}
+										</span>
+									</div>
+								)}
+							</div>
+						</div>
+
+						<div className="flex items-center justify-end gap-2.5 px-6 py-4 bg-slate-50 border-t border-slate-100">
+							<button
+								type="button"
+								disabled={isDeletingPayment}
+								onClick={() => setPaymentToDelete(null)}
+								className="px-4 py-2 rounded-xl text-[13px] font-semibold text-slate-600 hover:bg-slate-200/70 cursor-pointer disabled:opacity-50"
+							>
+								Cancel
+							</button>
+							<button
+								type="button"
+								disabled={isDeletingPayment}
+								onClick={() => handleDeletePayment(paymentToDelete.id)}
+								className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[13px] font-bold text-white bg-rose-600 hover:bg-rose-700 cursor-pointer disabled:opacity-60"
+							>
+								<span className="material-symbols-outlined text-[16px]">delete</span>
+								<span>{isDeletingPayment ? 'Deleting...' : 'Delete Entry'}</span>
+							</button>
+						</div>
+					</div>
+				</div>
+			)}
+
 			{/* Reject Confirmation Modal */}
 			{isRejectModalOpen && (
 				<div
@@ -3152,8 +3774,9 @@ export default function JointLoanST({
 	const [isExportDropdownOpen, setIsExportDropdownOpen] = useState(false);
 	const exportDropdownRef = useRef(null);
 
-	// Create Modal State
+	// Create / Edit Modal State
 	const [isCreateOpen, setIsCreateOpen] = useState(false);
+	const [editingLoan, setEditingLoan] = useState(null);
 	const [loanIdInput, setLoanIdInput] = useState('');
 	const [clientNameInput, setClientNameInput] = useState('');
 	const [followerNameInput, setFollowerNameInput] = useState('');
@@ -3167,6 +3790,7 @@ export default function JointLoanST({
 	]);
 	const [interestPerDayInput, setInterestPerDayInput] = useState('');
 	const [tenureDaysInput, setTenureDaysInput] = useState('');
+	const [overdueDaysInput, setOverdueDaysInput] = useState('');
 	const [formError, setFormError] = useState('');
 	const [isSubmittingLoan, setIsSubmittingLoan] = useState(false);
 
@@ -3745,12 +4369,65 @@ export default function JointLoanST({
 		setSecondaryAccounts([{ id: 1, accountName: '', amount: '', sharePercent: '' }]);
 		setInterestPerDayInput('');
 		setTenureDaysInput('');
+		setOverdueDaysInput('');
 		setFormError('');
 		setIsSubmittingLoan(false);
 	};
 
 	const handleOpenCreateModal = () => {
+		setEditingLoan(null);
 		resetCreateForm();
+		setIsCreateOpen(true);
+	};
+
+	const handleOpenEditModal = (targetLoan) => {
+		if (!targetLoan) return;
+		const totalAmt = Number(targetLoan.amount || 0);
+		const priAmt = Number(targetLoan.primary_account_amount || 0);
+		const priPct = Number(
+			targetLoan.primary_account_share ?? (totalAmt > 0 ? (priAmt / totalAmt) * 100 : 0)
+		);
+		const rawSecs = Array.isArray(targetLoan.secondaryAccounts) ? targetLoan.secondaryAccounts : [];
+		const mappedSecs =
+			rawSecs.length > 0
+				? rawSecs.map((sa, idx) => {
+						const sAmt = Number(sa.principal ?? sa.amount ?? 0);
+						const sPct = Number(
+							sa.share_pct ?? sa.sharePct ?? sa.sharePercent ?? (totalAmt > 0 ? (sAmt / totalAmt) * 100 : 0)
+						);
+						return {
+							id: idx + 1,
+							accountName: sa.account_name || sa.accountName || '',
+							amount: sAmt > 0 ? formatIndianNumber(String(sAmt)) : '',
+							sharePercent: sPct > 0 ? formatPct(sPct) : '',
+						};
+					})
+				: [{ id: 1, accountName: '', amount: '', sharePercent: '' }];
+		const rateVal =
+			targetLoan.interest_per_lakh_per_day != null
+				? Number(targetLoan.interest_per_lakh_per_day)
+				: Number(targetLoan.interest_per_day || 0);
+
+		setEditingLoan(targetLoan);
+		setLoanIdInput(targetLoan.loan_ref_id ? String(targetLoan.loan_ref_id).toUpperCase() : '');
+		setClientNameInput(targetLoan.client_account_name || '');
+		setFollowerNameInput(targetLoan.follower || '');
+		setLoanDateInput(targetLoan.loan_date || getTodayDDMMYYYY());
+		setTotalPrincipalInput(totalAmt > 0 ? formatIndianNumber(String(totalAmt)) : '');
+		setPrimaryLenderInput(targetLoan.primary_account_name || '');
+		setPrimaryPrincipalInput(priAmt > 0 ? formatIndianNumber(String(priAmt)) : '');
+		setPrimaryShareInput(priPct > 0 ? formatPct(priPct) : '');
+		setSecondaryAccounts(mappedSecs);
+		setInterestPerDayInput(rateVal > 0 ? formatIndianNumber(String(rateVal)) : '');
+		setTenureDaysInput(
+			targetLoan.tenure_days != null && targetLoan.tenure_days !== ''
+				? String(targetLoan.tenure_days)
+				: ''
+		);
+		const odVal = targetLoan.overdue_days ?? targetLoan.overdueDays;
+		setOverdueDaysInput(odVal != null && odVal !== '' ? String(odVal) : '');
+		setFormError('');
+		setIsSubmittingLoan(false);
 		setIsCreateOpen(true);
 	};
 
@@ -3827,7 +4504,7 @@ export default function JointLoanST({
 			return;
 		}
 
-		if (interestPerDayInput.trim() === '' || interestPerDay < 0) {
+		if (interestPerDayInput.trim() !== '' && interestPerDay < 0) {
 			setFormError('Enter a valid Interest/Day amount.');
 			return;
 		}
@@ -3839,9 +4516,53 @@ export default function JointLoanST({
 			return;
 		}
 
+		const trimmedOverdue = overdueDaysInput.trim();
+		const parsedOverdueDays = trimmedOverdue !== '' ? parseInt(trimmedOverdue, 10) : null;
+		if (trimmedOverdue !== '' && (!Number.isFinite(parsedOverdueDays) || parsedOverdueDays <= 0)) {
+			setFormError('Enter a valid Overdue Days (must be greater than 0).');
+			return;
+		}
+
 		setIsSubmittingLoan(true);
 		try {
 			const hasRef = Boolean(cleanLoanId(optionalLoanId));
+			if (editingLoan) {
+				const res = await api.updateJointLoanST(editingLoan.db_id || editingLoan.id, {
+					loan_ref_id: hasRef ? optionalLoanId : null,
+					client_account_name: clientName,
+					follower: followerNameInput.trim(),
+					loan_date: loanDateInput || getTodayDDMMYYYY(),
+					loan_amount: totalPrincipal,
+					primary_account_name: primaryLender,
+					primary_account_amount: primaryPrincipal,
+					primary_account_share:
+						primaryShare > 0 ? primaryShare : Number(((primaryPrincipal / totalPrincipal) * 100).toFixed(2)),
+					secondaryAccounts: validSecondaries,
+					interest_per_day: interestPerDay,
+					tenure_days: parsedTenureDays,
+					overdue_days: parsedOverdueDays,
+					userName: activeUser?.name || activeUser?.employee_code || 'Staff Officer',
+				});
+				const updated = res?.loan
+					? { ...res.loan, status: getEffectiveSTLoanStatus(res.loan) }
+					: null;
+				if (updated) {
+					setLoans((prev) => prev.map((l) => (l.db_id === updated.db_id ? updated : l)));
+					if (selectedLoan && selectedLoan.db_id === updated.db_id) {
+						setSelectedLoan(updated);
+					}
+				} else {
+					await loadAllData(false);
+				}
+				setIsCreateOpen(false);
+				setEditingLoan(null);
+				showBottomRightAlert('Joint Loan (ST) details updated.');
+				window.dispatchEvent(new CustomEvent('loanDesk_notifications_updated'));
+				window.dispatchEvent(new CustomEvent('loanDesk_loans_updated'));
+				window.dispatchEvent(new Event('loan_updated'));
+				return;
+			}
+
 			const check = await api.checkLoanSTIdExists(
 				hasRef ? optionalLoanId : '',
 				clientName,
@@ -3866,6 +4587,7 @@ export default function JointLoanST({
 				secondaryAccounts: validSecondaries,
 				interest_per_day: interestPerDay,
 				tenure_days: parsedTenureDays,
+				overdue_days: parsedOverdueDays,
 				is_super_admin: isSuperAdmin,
 				role: activeUser?.role,
 				employee_code: activeUser?.employee_code,
@@ -3874,6 +4596,7 @@ export default function JointLoanST({
 
 			await loadAllData(false);
 			setIsCreateOpen(false);
+			setEditingLoan(null);
 			setCurrentPage(1);
 
 			const createdId = res?.loan?.loan_ref_id || res?.loan?.id || 'ST Loan';
@@ -3891,7 +4614,7 @@ export default function JointLoanST({
 			window.dispatchEvent(new CustomEvent('loanDesk_loans_updated'));
 			window.dispatchEvent(new Event('loan_updated'));
 		} catch (err) {
-			setFormError(err.message || 'Failed to create Joint Loan (ST).');
+			setFormError(err.message || (editingLoan ? 'Failed to update Joint Loan (ST).' : 'Failed to create Joint Loan (ST).'));
 		} finally {
 			setIsSubmittingLoan(false);
 		}
@@ -3965,10 +4688,10 @@ export default function JointLoanST({
 		};
 	}, [totalPrincipalInput, primaryPrincipalInput, secondaryAccounts, interestPerDayInput]);
 
-	// Render full-page details view if a loan is selected
-	if (selectedLoan) {
-		return (
-			<>
+	// Render full-page details view if a loan is selected, otherwise portfolio list
+	return (
+		<>
+			{selectedLoan ? (
 				<JointLoanSTDetailsPage
 					loan={selectedLoan}
 					onBack={() => setSelectedLoan(null)}
@@ -3979,6 +4702,7 @@ export default function JointLoanST({
 						setLoans((prev) => prev.map((l) => (l.db_id === normalized.db_id ? normalized : l)));
 						setSelectedLoan(normalized);
 					}}
+					onEditLoan={handleOpenEditModal}
 					onDeleteLoan={(target) => setLoanToDelete(target)}
 					userPermissions={userPermissions}
 					isSecondaryLoan={isLoanSecondaryForUser(
@@ -3990,21 +4714,8 @@ export default function JointLoanST({
 					currentUser={activeUser}
 					availableAccountObjects={availableAccountObjects}
 				/>
-				{/* Delete Confirmation Modal */}
-				{loanToDelete && (
-					<DeleteSTLoanModal
-						loan={loanToDelete}
-						isDeleting={isDeletingLoan}
-						onCancel={() => !isDeletingLoan && setLoanToDelete(null)}
-						onConfirm={handleConfirmDelete}
-					/>
-				)}
-			</>
-		);
-	}
-
-	return (
-		<div className="flex flex-col w-full gap-space-lg font-sans">
+			) : (
+				<div className="flex flex-col w-full gap-space-lg font-sans">
 			{/* Top Header & Page Title (JointLoan.jsx style) */}
 			<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
 				<div>
@@ -4143,7 +4854,7 @@ export default function JointLoanST({
 			</div>
 
 			{/* KPI Summary Cards */}
-			<div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-space-md">
+			<div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-space-md">
 				{[
 					{
 						key: 'ALL',
@@ -4183,6 +4894,19 @@ export default function JointLoanST({
 						amount: kpiStats.closedCapital,
 						subText: 'settled',
 						amountClass: 'font-bold text-slate-700',
+					},
+					{
+						key: 'Overdue',
+						label: 'Overdue Loans',
+						icon: 'warning',
+						iconClass: 'text-rose-600',
+						activeClass: 'ring-1 ring-rose-500 bg-rose-50/30 shadow-md',
+						hoverClass: 'ring-slate-200/80 hover:ring-rose-300',
+						titleActive: 'text-rose-700 font-extrabold',
+						count: kpiStats.overdueCount,
+						amount: kpiStats.overdueCapital,
+						subText: 'interest overdue',
+						amountClass: 'font-bold text-rose-700',
 					},
 					{
 						key: 'Pending',
@@ -4565,15 +5289,19 @@ export default function JointLoanST({
 					</div>
 				</div>
 			</div>
+			</div>
+			)}
 
-			{/* New Joint Loan (ST) Create Modal */}
+			{/* New / Edit Joint Loan (ST) Modal */}
 			{isCreateOpen && (
 				<div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm font-sans overscroll-contain">
 					<div className="bg-white rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col shadow-2xl ring-1 ring-slate-200 overflow-hidden">
 						<div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/70 flex-shrink-0">
 							<div>
 								<div className="flex items-center gap-2.5">
-									<h3 className="font-bold text-[18px] text-slate-900">New Short Term (JL)</h3>
+									<h3 className="font-bold text-[18px] text-slate-900">
+										{editingLoan ? 'Edit Short Term (JL)' : 'New Short Term (JL)'}
+									</h3>
 									{!userPermissions.isAdmin && userPermissions.primary?.length > 0 && (
 										<span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-md ring-1 ring-emerald-300">
 											<span className="material-symbols-outlined text-[13px] text-emerald-600">verified_user</span>
@@ -4652,8 +5380,8 @@ export default function JointLoanST({
 									</div>
 								</div>
 
-								{/* Row 3: Total Principal, Interest/Day & Tenure Days */}
-								<div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+								{/* Row 3: Total Principal, Interest/Day, Tenure Days & Overdue Days */}
+								<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
 									<div>
 										<label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
 											Total Principal (₹) <span className="text-rose-500">*</span>
@@ -4674,14 +5402,14 @@ export default function JointLoanST({
 
 									<div>
 										<label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
-											Interest / Day (per ₹1 Lakh) <span className="text-rose-500">*</span>
+											Interest / Day{' '}
+											<span className="text-slate-400 font-normal normal-case">(Optional)</span>
 										</label>
 										<div className="relative">
 											<span className="absolute left-3 top-2.5 text-[13px] font-bold text-slate-400">₹</span>
 											<input
 												type="text"
 												inputMode="decimal"
-												required
 												value={interestPerDayInput}
 												onChange={(e) =>
 													setInterestPerDayInput(
@@ -4710,6 +5438,27 @@ export default function JointLoanST({
 												onChange={(e) => setTenureDaysInput(e.target.value.replace(/[^0-9]/g, ''))}
 												placeholder="30"
 												className="w-full h-10 pl-3 pr-14 rounded-xl text-[13px] font-extrabold bg-white border border-slate-200 focus:outline-none focus:ring-2 focus:ring-primary/20 text-slate-900 shadow-2xs"
+											/>
+											<span className="absolute right-3 top-2.5 text-[11px] font-bold text-slate-400 pointer-events-none">
+												Days
+											</span>
+										</div>
+									</div>
+
+									<div>
+										<label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
+											Overdue Days{' '}
+											<span className="text-slate-400 font-normal normal-case">(Opt.)</span>
+										</label>
+										<div className="relative">
+											<input
+												type="number"
+												min="1"
+												step="1"
+												value={overdueDaysInput}
+												onChange={(e) => setOverdueDaysInput(e.target.value.replace(/[^0-9]/g, ''))}
+												placeholder="15"
+												className="w-full h-10 pl-3 pr-14 rounded-xl text-[13px] font-extrabold bg-white border border-slate-200 focus:outline-none focus:ring-2 focus:ring-primary/20 text-rose-700 shadow-2xs"
 											/>
 											<span className="absolute right-3 top-2.5 text-[11px] font-bold text-slate-400 pointer-events-none">
 												Days
@@ -4949,7 +5698,12 @@ export default function JointLoanST({
 							<div className="flex items-center justify-end gap-3 px-6 py-3.5 border-t border-slate-100 bg-slate-50/70 flex-shrink-0">
 								<button
 									type="button"
-									onClick={() => !isSubmittingLoan && setIsCreateOpen(false)}
+									onClick={() => {
+										if (!isSubmittingLoan) {
+											setIsCreateOpen(false);
+											setEditingLoan(null);
+										}
+									}}
 									className="px-4 py-2 rounded-xl text-[13px] font-semibold text-slate-600 hover:bg-slate-200/70 transition-colors cursor-pointer"
 								>
 									Cancel
@@ -4959,7 +5713,7 @@ export default function JointLoanST({
 									disabled={isSubmittingLoan}
 									className="px-5 py-2 rounded-xl text-[13px] font-bold shadow-sm transition-all bg-primary-container hover:bg-primary text-on-primary active:scale-95 cursor-pointer disabled:opacity-60"
 								>
-									{isSubmittingLoan ? 'Saving...' : 'Submit Loan'}
+									{isSubmittingLoan ? 'Saving...' : editingLoan ? 'Save Changes' : 'Submit Loan'}
 								</button>
 							</div>
 						</form>
@@ -5026,7 +5780,7 @@ export default function JointLoanST({
 					</button>
 				</div>
 			)}
-		</div>
+		</>
 	);
 }
 

@@ -174,6 +174,8 @@ with app.app_context():
 
                 conn.execute(db.text("ALTER TABLE joint_loans_st ADD COLUMN IF NOT EXISTS tenure_days INTEGER;"))
 
+                conn.execute(db.text("ALTER TABLE joint_loans_st ADD COLUMN IF NOT EXISTS overdue_days INTEGER;"))
+
                 conn.execute(db.text("ALTER TABLE joint_loan_st_payments ADD COLUMN IF NOT EXISTS primary_principal_paid FLOAT;"))
 
                 conn.execute(db.text("ALTER TABLE joint_loan_st_payments ADD COLUMN IF NOT EXISTS secondary_principal_breakdown TEXT;"))
@@ -183,6 +185,8 @@ with app.app_context():
                 conn.execute(db.text("ALTER TABLE joint_loan_st_payments ADD COLUMN IF NOT EXISTS secondary_interest_breakdown TEXT;"))
 
                 conn.execute(db.text("ALTER TABLE joint_loan_st_payments ADD COLUMN IF NOT EXISTS tds_amount FLOAT DEFAULT 0;"))
+
+                conn.execute(db.text("ALTER TABLE joint_loan_st_payments ADD COLUMN IF NOT EXISTS is_write_off BOOLEAN DEFAULT FALSE;"))
 
                 conn.execute(db.text("ALTER TABLE remaining_accounts DROP CONSTRAINT IF EXISTS remaining_accounts_loan_id_fkey;"))
 
@@ -7107,7 +7111,7 @@ def handle_pdf_upload():
 
         else:
 
-            sec_needs_approval = check_loan_secondary_requires_approval(final_remaining)
+            sec_needs_approval = check_loan_secondary_requires_approval(final_output.get('remaining_accounts', remaining_accounts))
 
             if not sec_needs_approval:
 
