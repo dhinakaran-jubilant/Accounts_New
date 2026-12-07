@@ -3732,6 +3732,7 @@ export default function JointLoanST({
 
 	const [statusFilter, setStatusFilter] = useState('ALL');
 	const [accountFilter, setAccountFilter] = useState('ALL');
+	const [loanTypeFilter, setLoanTypeFilter] = useState('ALL'); // 'ALL' | 'DIRECT' | 'JOINT'
 	const [dateRangeFilter, setDateRangeFilter] = useState({ startDate: '', endDate: '' });
 	const [accountRoleFilter, setAccountRoleFilter] = useState('all'); // 'all' | 'primary' | 'secondary'
 	const [currentPage, setCurrentPage] = useState(1);
@@ -3746,6 +3747,8 @@ export default function JointLoanST({
 	const exportDropdownRef = useRef(null);
 
 	// Create / Edit Modal State
+	const [isLoanTypePickerOpen, setIsLoanTypePickerOpen] = useState(false);
+	const [loanMode, setLoanMode] = useState('joint'); // 'direct' | 'joint'
 	const [isCreateOpen, setIsCreateOpen] = useState(false);
 	const [editingLoan, setEditingLoan] = useState(null);
 	const [loanIdInput, setLoanIdInput] = useState('');
@@ -4036,11 +4039,26 @@ export default function JointLoanST({
 		return [{ id: 'ALL', label: 'All Accounts', count: userPermittedLoans.length }, ...dbOptions];
 	}, [availableAccountObjects, userPermittedLoans, userPermissions]);
 
+	const loanTypeFilterOptions = useMemo(() => {
+		const directCount = userPermittedLoans.filter(
+			(l) => !Array.isArray(l.secondaryAccounts) || l.secondaryAccounts.length === 0
+		).length;
+		const jointCount = userPermittedLoans.length - directCount;
+		return [
+			{ id: 'ALL', label: 'All Loan Types', dot: 'bg-slate-400', count: userPermittedLoans.length },
+			{ id: 'DIRECT', label: 'Direct Loan', dot: 'bg-emerald-500', count: directCount },
+			{ id: 'JOINT', label: 'Joint Loan', dot: 'bg-primary', count: jointCount },
+		];
+	}, [userPermittedLoans]);
+
 	const filteredLoans = useMemo(() => {
 		const q = searchQuery.toLowerCase().trim();
 		return userPermittedLoans.filter((loan) => {
 			if (statusFilter !== 'ALL' && loan.status !== statusFilter) return false;
 			if (!doesLoanMatchAccount(loan, accountFilter, availableAccountObjects)) return false;
+			const isDirect = !Array.isArray(loan.secondaryAccounts) || loan.secondaryAccounts.length === 0;
+			if (loanTypeFilter === 'DIRECT' && !isDirect) return false;
+			if (loanTypeFilter === 'JOINT' && isDirect) return false;
 			if (!isLoanInDateRange(loan, dateRangeFilter.startDate, dateRangeFilter.endDate)) return false;
 			if (q) {
 				const id = String(loan.loan_ref_id || loan.id || '').toLowerCase();
@@ -4051,7 +4069,7 @@ export default function JointLoanST({
 			}
 			return true;
 		});
-	}, [userPermittedLoans, statusFilter, accountFilter, dateRangeFilter, searchQuery, availableAccountObjects]);
+	}, [userPermittedLoans, statusFilter, accountFilter, loanTypeFilter, dateRangeFilter, searchQuery, availableAccountObjects]);
 
 	const totalItems = filteredLoans.length;
 	const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
@@ -4068,7 +4086,7 @@ export default function JointLoanST({
 
 	useEffect(() => {
 		setCurrentPage(1);
-	}, [statusFilter, searchQuery, accountFilter, dateRangeFilter, accountRoleFilter]);
+	}, [statusFilter, searchQuery, accountFilter, loanTypeFilter, dateRangeFilter, accountRoleFilter]);
 
 	const getPageNumbers = () => {
 		if (totalPages <= 5) return Array.from({ length: totalPages }, (_, i) => i + 1);
@@ -4346,8 +4364,18 @@ export default function JointLoanST({
 	};
 
 	const handleOpenCreateModal = () => {
+		setIsLoanTypePickerOpen(true);
+	};
+
+	const handleStartCreateLoan = (mode) => {
+		setIsLoanTypePickerOpen(false);
 		setEditingLoan(null);
+		setLoanMode(mode);
 		resetCreateForm();
+		if (mode === 'direct') {
+			setPrimaryShareInput('100');
+			setSecondaryAccounts([]);
+		}
 		setIsCreateOpen(true);
 	};
 
@@ -4380,6 +4408,7 @@ export default function JointLoanST({
 				: Number(targetLoan.interest_per_day || 0);
 
 		setEditingLoan(targetLoan);
+		setLoanMode(rawSecs.length === 0 ? 'direct' : 'joint');
 		setLoanIdInput(targetLoan.loan_ref_id ? String(targetLoan.loan_ref_id).toUpperCase() : '');
 		setClientNameInput(targetLoan.client_account_name || '');
 		setFollowerNameInput(targetLoan.follower || '');
@@ -4406,11 +4435,12 @@ export default function JointLoanST({
 		e.preventDefault();
 		setFormError('');
 
+		const isDirectMode = loanMode === 'direct';
 		const clientName = clientNameInput.trim();
 		const totalPrincipal = parseCleanNumber(totalPrincipalInput);
 		const primaryLender = primaryLenderInput.trim();
-		const primaryPrincipal = parseCleanNumber(primaryPrincipalInput);
-		const primaryShare = parseCleanNumber(primaryShareInput);
+		const primaryPrincipal = isDirectMode ? totalPrincipal : parseCleanNumber(primaryPrincipalInput);
+		const primaryShare = isDirectMode ? 100 : parseCleanNumber(primaryShareInput);
 		const interestPerDay = parseCleanNumber(interestPerDayInput);
 		const optionalLoanId = loanIdInput.trim();
 
@@ -4436,6 +4466,7 @@ export default function JointLoanST({
 		}
 
 		const validSecondaries = [];
+		if (!isDirectMode) {
 		for (let i = 0; i < secondaryAccounts.length; i += 1) {
 			const row = secondaryAccounts[i];
 			const name = (row.accountName || '').trim();
@@ -4464,9 +4495,10 @@ export default function JointLoanST({
 				sharePercent: pct > 0 ? pct : Number(((amt / totalPrincipal) * 100).toFixed(2)),
 			});
 		}
+		}
 
 		const secPrincipalSum = validSecondaries.reduce((s, r) => s + r.principal, 0);
-		if (Math.abs(primaryPrincipal + secPrincipalSum - totalPrincipal) > 1) {
+		if (!isDirectMode && Math.abs(primaryPrincipal + secPrincipalSum - totalPrincipal) > 1) {
 			setFormError(
 				`Primary Principal (${formatCurrency(primaryPrincipal)}) + Secondary Principal (${formatCurrency(
 					secPrincipalSum
@@ -4607,6 +4639,7 @@ export default function JointLoanST({
 	const hasActiveFilters =
 		statusFilter !== 'ALL' ||
 		accountFilter !== 'ALL' ||
+		loanTypeFilter !== 'ALL' ||
 		Boolean(dateRangeFilter.startDate) ||
 		Boolean(dateRangeFilter.endDate) ||
 		Boolean(internalSearchQuery);
@@ -4614,6 +4647,7 @@ export default function JointLoanST({
 	const handleResetFilters = () => {
 		setStatusFilter('ALL');
 		setAccountFilter('ALL');
+		setLoanTypeFilter('ALL');
 		setDateRangeFilter({ startDate: '', endDate: '' });
 		setInternalSearchQuery('');
 	};
@@ -4623,6 +4657,7 @@ export default function JointLoanST({
 			const isFiltered = Boolean(
 				(statusFilter && statusFilter !== 'ALL') ||
 					(accountFilter && accountFilter !== 'ALL') ||
+					(loanTypeFilter && loanTypeFilter !== 'ALL') ||
 					dateRangeFilter?.startDate ||
 					dateRangeFilter?.endDate ||
 					(searchQuery && searchQuery.trim())
@@ -4728,7 +4763,7 @@ export default function JointLoanST({
 						</div>
 						<div>
 							<h1 className="text-[24px] font-extrabold text-slate-900 tracking-tight leading-tight">
-								Short Term (JL) Portfolio
+								Short Term Portfolio
 							</h1>
 							<p className="text-[12px] text-slate-500 mt-0.5">
 								Short-term multi-party facilities with per-day interest calculation &amp; partner share tracking
@@ -4986,6 +5021,11 @@ export default function JointLoanST({
 							value={accountFilter}
 							onChange={setAccountFilter}
 							options={accountFilterOptions}
+						/>
+						<ModernStatusDropdown
+							value={loanTypeFilter}
+							onChange={setLoanTypeFilter}
+							options={loanTypeFilterOptions}
 						/>
 						<ModernDateRangeCalendar
 							startDate={dateRangeFilter.startDate}
@@ -5315,6 +5355,69 @@ export default function JointLoanST({
 			</div>
 			)}
 
+			{/* Select Loan Type Modal (Direct Loan vs Joint Loan) */}
+			{isLoanTypePickerOpen && (
+				<div
+					className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm font-sans overscroll-contain"
+					onClick={() => setIsLoanTypePickerOpen(false)}
+				>
+					<div
+						className="bg-white rounded-2xl max-w-xl w-full shadow-2xl ring-1 ring-slate-200 overflow-hidden"
+						onClick={(e) => e.stopPropagation()}
+					>
+						<div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/70">
+							<div>
+								<h3 className="font-bold text-[17px] text-slate-900">Select Loan Type</h3>
+								<p className="text-[12px] text-slate-500 mt-0.5">
+									Choose whether this Short Term loan is Direct or Joint.
+								</p>
+							</div>
+							<button
+								type="button"
+								onClick={() => setIsLoanTypePickerOpen(false)}
+								className="p-1 h-8 w-8 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+							>
+								<span className="material-symbols-outlined text-[18px]">close</span>
+							</button>
+						</div>
+
+						<div className="p-6 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+							<button
+								type="button"
+								onClick={() => handleStartCreateLoan('direct')}
+								className="group p-4 rounded-2xl border border-slate-200 hover:border-emerald-400 bg-white hover:bg-emerald-50/40 text-left transition-all shadow-2xs hover:shadow-md cursor-pointer flex flex-col gap-2.5"
+							>
+								<div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 group-hover:bg-emerald-600 group-hover:!text-white flex items-center justify-center transition-colors">
+									<span className="material-symbols-outlined text-[22px] group-hover:!text-white">person</span>
+								</div>
+								<div>
+									<div className="font-extrabold text-[14px] text-slate-900">Direct Loan</div>
+									<p className="text-[11.5px] text-slate-500 mt-0.5 leading-snug">
+										Single Primary Lender (100% share, no secondary partners)
+									</p>
+								</div>
+							</button>
+
+							<button
+								type="button"
+								onClick={() => handleStartCreateLoan('joint')}
+								className="group p-4 rounded-2xl border border-slate-200 hover:border-primary bg-white hover:bg-primary/5 text-left transition-all shadow-2xs hover:shadow-md cursor-pointer flex flex-col gap-2.5"
+							>
+								<div className="w-10 h-10 rounded-xl bg-primary/10 text-primary group-hover:!text-white group-hover:bg-primary flex items-center justify-center transition-colors">
+									<span className="material-symbols-outlined text-[22px] group-hover:!text-white">hub</span>
+								</div>
+								<div>
+									<div className="font-extrabold text-[14px] text-slate-900">Joint Loan</div>
+									<p className="text-[11.5px] text-slate-500 mt-0.5 leading-snug">
+										Primary + one or more Secondary Lenders split
+									</p>
+								</div>
+							</button>
+						</div>
+					</div>
+				</div>
+			)}
+
 			{/* New / Edit Joint Loan (ST) Modal */}
 			{isCreateOpen && (
 				<div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm font-sans overscroll-contain">
@@ -5323,7 +5426,13 @@ export default function JointLoanST({
 							<div>
 								<div className="flex items-center gap-2.5">
 									<h3 className="font-bold text-[18px] text-slate-900">
-										{editingLoan ? 'Edit Short Term (JL)' : 'New Short Term (JL)'}
+										{editingLoan
+											? loanMode === 'direct'
+												? 'Edit Direct Loan (ST)'
+												: 'Edit Short Term'
+											: loanMode === 'direct'
+												? 'New Direct Loan (ST)'
+												: 'New Short Term'}
 									</h3>
 									{!userPermissions.isAdmin && userPermissions.primary?.length > 0 && (
 										<span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-md ring-1 ring-emerald-300">
@@ -5519,6 +5628,7 @@ export default function JointLoanST({
 													if (primaryLenderInput && isAccountMatch(opt, primaryLenderInput, availableAccountObjects)) {
 														return true;
 													}
+													if (loanMode === 'direct') return true;
 													return !secondaryAccounts.some(
 														(sec) => sec.accountName && isAccountMatch(sec.accountName, opt, availableAccountObjects)
 													);
@@ -5528,6 +5638,8 @@ export default function JointLoanST({
 											/>
 										</div>
 
+										{loanMode === 'joint' && (
+										<>
 										<div className="w-full sm:w-44 flex-shrink-0">
 											<label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
 												Primary Principal (₹) <span className="text-rose-500">*</span>
@@ -5564,10 +5676,13 @@ export default function JointLoanST({
 												</span>
 											</div>
 										</div>
+										</>
+										)}
 									</div>
 								</div>
 
 								{/* Secondary Lender(s) Allocation */}
+								{loanMode === 'joint' && (
 								<div>
 									<div className="flex items-center justify-between pb-2 mb-1">
 										<div>
@@ -5685,9 +5800,10 @@ export default function JointLoanST({
 										})}
 									</div>
 								</div>
+								)}
 
 								{/* Allocation & Per-Day Interest Preview Strip */}
-								{formAllocation.total > 0 && (
+								{loanMode === 'joint' && formAllocation.total > 0 && (
 									<div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs font-semibold">
 										<div>
 											{formAllocation.isBalanced ? (

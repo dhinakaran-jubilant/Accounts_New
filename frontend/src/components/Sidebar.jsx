@@ -17,7 +17,7 @@ export const navSections = [
 		items: [
 			{ id: 'dashboard', label: 'Dashboard', path: '#dashboard', icon: 'widgets' },
 			{ id: 'joint-loan', label: 'Joint Loan', path: '#joint-loan', icon: 'handshake' },
-			{ id: 'joint-loan-st', label: 'Short Term (JL)', path: '#joint-loan-st', icon: 'print_portrait_short' },
+			{ id: 'joint-loan-st', label: 'Short Term', path: '#joint-loan-st', icon: 'print_portrait_short' },
 			{ id: 'matchup', label: 'Matchup', path: '#matchup', icon: 'compare_arrows' },
 			{ id: 'sync', label: 'Sync', path: '#sync', icon: 'cloud_sync' },
 			{ id: 'requests', label: 'Requests', path: '#requests', icon: 'pending_actions' },

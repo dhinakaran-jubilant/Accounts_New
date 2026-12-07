@@ -889,8 +889,6 @@ def create_joint_loan_st_blueprint(
                     return jsonify({"error": "Overdue Days must be greater than 0."}), 400
 
             raw_secs = payload.get('secondaryAccounts') or []
-            if not raw_secs:
-                return jsonify({"error": "At least one Secondary Lender is required."}), 400
 
             sec_rows = []
             sec_total_amount = 0.0
@@ -1125,8 +1123,6 @@ def create_joint_loan_st_blueprint(
                         for s in (loan.secondary_accounts or [])
                     ]
                 else:
-                    if not raw_secs:
-                        return jsonify({"error": "At least one Secondary Lender is required."}), 400
                     sec_rows = []
                     for s in raw_secs:
                         s_name = str(s.get('accountName') or s.get('account_name') or '').strip()
