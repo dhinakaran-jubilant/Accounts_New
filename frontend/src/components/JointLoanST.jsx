@@ -1711,7 +1711,7 @@ function JointLoanSTDetailsPage({
 						onClick={onBack}
 						className="text-slate-500 hover:text-primary font-semibold transition-colors cursor-pointer hover:underline"
 					>
-						Joint Loan (ST)
+						Short Term
 					</button>
 					<span className="text-slate-300 font-normal">/</span>
 					<div className="flex items-center gap-2 flex-wrap">
@@ -1854,7 +1854,7 @@ function JointLoanSTDetailsPage({
 								</span>
 								<h4 className="font-extrabold text-[15px]">
 									{isRejected
-										? 'Joint Loan (ST) Application Rejected'
+										? 'Short Term Application Rejected'
 										: isPendingSecondary
 											? `Pending Secondary Lender Approval (${getLoanSecondaryAccounts(loan).join(', ') || 'Secondary'})`
 											: 'Pending Final Authorization by Administrator'}
@@ -3138,7 +3138,7 @@ function JointLoanSTDetailsPage({
 										onChange={(e) => handleToggleCloseOnSettle(e.target.checked)}
 										className="rounded border-slate-300 text-primary focus:ring-primary/20"
 									/>
-									<span>Mark this Joint Loan (ST) as Closed after saving</span>
+									<span>Mark this Short Term as Closed after saving</span>
 								</label>
 							)}
 
@@ -3543,7 +3543,7 @@ function JointLoanSTDetailsPage({
 					>
 						<h3 className="font-extrabold text-[16px] text-rose-600 flex items-center gap-2 pb-3 border-b border-slate-100">
 							<span className="material-symbols-outlined text-[20px]">cancel</span>
-							<span>Reject Joint Loan (ST)</span>
+							<span>Reject Short Term</span>
 						</h3>
 						<textarea
 							rows={3}
@@ -3784,7 +3784,7 @@ export default function JointLoanST({
 
 	useEffect(() => () => alertTimerRef.current && clearTimeout(alertTimerRef.current), []);
 
-	// Stop background scrolling when New Joint Loan (ST) or portfolio modals are open
+	// Stop background scrolling when New Short Term or portfolio modals are open
 	useEffect(() => {
 		const isAnyModalOpen =
 			isCreateOpen || Boolean(loanToDelete) || accessRestrictedModal.isOpen;
@@ -4584,7 +4584,7 @@ export default function JointLoanST({
 				}
 				setIsCreateOpen(false);
 				setEditingLoan(null);
-				showBottomRightAlert('Joint Loan (ST) details updated.');
+				showBottomRightAlert('Short Term details updated.');
 				window.dispatchEvent(new CustomEvent('loanDesk_notifications_updated'));
 				window.dispatchEvent(new CustomEvent('loanDesk_loans_updated'));
 				window.dispatchEvent(new Event('loan_updated'));
@@ -4597,7 +4597,7 @@ export default function JointLoanST({
 				loanDateInput
 			);
 			if (check?.exists) {
-				setFormError(check.message || 'A matching Joint Loan (ST) already exists.');
+				setFormError(check.message || 'A matching Short Term already exists.');
 				setIsSubmittingLoan(false);
 				return;
 			}
@@ -4628,12 +4628,12 @@ export default function JointLoanST({
 			setCurrentPage(1);
 
 			const createdId = res?.loan?.loan_ref_id || res?.loan?.id || 'ST Loan';
-			showBottomRightAlert(`Joint Loan (ST) ${createdId} created and activated.`);
+			showBottomRightAlert(`Short Term ${createdId} created and activated.`);
 			window.dispatchEvent(new CustomEvent('loanDesk_notifications_updated'));
 			window.dispatchEvent(new CustomEvent('loanDesk_loans_updated'));
 			window.dispatchEvent(new Event('loan_updated'));
 		} catch (err) {
-			setFormError(err.message || (editingLoan ? 'Failed to update Joint Loan (ST).' : 'Failed to create Joint Loan (ST).'));
+			setFormError(err.message || (editingLoan ? 'Failed to update Short Term.' : 'Failed to create Short Term.'));
 		} finally {
 			setIsSubmittingLoan(false);
 		}
@@ -4651,7 +4651,7 @@ export default function JointLoanST({
 				setSelectedLoan(null);
 			}
 			setLoanToDelete(null);
-			showBottomRightAlert('Joint Loan (ST) deleted.');
+			showBottomRightAlert('Short Term deleted.');
 			window.dispatchEvent(new CustomEvent('loanDesk_notifications_updated'));
 			window.dispatchEvent(new CustomEvent('loanDesk_loans_updated'));
 		} catch (err) {
@@ -5429,7 +5429,7 @@ export default function JointLoanST({
 				</div>
 			)}
 
-			{/* New / Edit Joint Loan (ST) Modal */}
+			{/* New / Edit Short Term Modal */}
 			{isCreateOpen && (
 				<div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm font-sans overscroll-contain">
 					<div className="bg-white rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col shadow-2xl ring-1 ring-slate-200 overflow-hidden">
@@ -5900,7 +5900,7 @@ export default function JointLoanST({
 						</div>
 						<h3 className="font-extrabold text-[18px] text-slate-900">Loan Locked (Pending Approval)</h3>
 						<p className="text-[13px] text-slate-600 mt-2">
-							Before final approval, this Joint Loan (ST) facility can only be opened by designated approval authorities.
+							Before final approval, this Short Term facility can only be opened by designated approval authorities.
 						</p>
 						<div className="mt-5 flex justify-end">
 							<button
@@ -5957,7 +5957,7 @@ function DeleteSTLoanModal({ loan, isDeleting, onCancel, onConfirm }) {
 						<div>
 							<h3 className="text-[17px] font-extrabold text-slate-900">Delete Loan Record?</h3>
 							<p className="text-[12.5px] text-slate-500">
-								Are you sure you want to delete this Joint Loan (ST)?
+								Are you sure you want to delete this Short Term?
 							</p>
 						</div>
 					</div>
