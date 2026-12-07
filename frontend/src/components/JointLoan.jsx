@@ -16515,29 +16515,6 @@ export default function JointLoan({ searchQuery: propSearchQuery = '', currentUs
 							</button>
 						)}
 					</div>
-
-					{/* Search Input on Right */}
-					<div className="relative min-w-[200px] sm:w-64">
-						<span className="material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 text-[18px] text-slate-400">
-							search
-						</span>
-						<input
-							type="text"
-							value={internalSearchQuery}
-							onChange={(e) => setInternalSearchQuery(e.target.value)}
-							placeholder="Search borrower, ID, amount..."
-							className="w-full h-9 pl-8 pr-3 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:bg-white placeholder:text-slate-400 font-medium"
-						/>
-						{internalSearchQuery && (
-							<button
-								type="button"
-								onClick={() => setInternalSearchQuery('')}
-								className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-							>
-								<span className="material-symbols-outlined text-[16px]">close</span>
-							</button>
-						)}
-					</div>
 				</div>
 
 				{/* Table Container */}

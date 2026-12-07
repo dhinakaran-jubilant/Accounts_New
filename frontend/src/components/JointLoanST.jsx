@@ -3732,6 +3732,7 @@ export default function JointLoanST({
 
 	const [statusFilter, setStatusFilter] = useState('ALL');
 	const [accountFilter, setAccountFilter] = useState('ALL');
+	const [followerFilter, setFollowerFilter] = useState('ALL');
 	const [loanTypeFilter, setLoanTypeFilter] = useState('ALL'); // 'ALL' | 'DIRECT' | 'JOINT'
 	const [dateRangeFilter, setDateRangeFilter] = useState({ startDate: '', endDate: '' });
 	const [accountRoleFilter, setAccountRoleFilter] = useState('all'); // 'all' | 'primary' | 'secondary'
@@ -4039,6 +4040,23 @@ export default function JointLoanST({
 		return [{ id: 'ALL', label: 'All Accounts', count: userPermittedLoans.length }, ...dbOptions];
 	}, [availableAccountObjects, userPermittedLoans, userPermissions]);
 
+	const followerFilterOptions = useMemo(() => {
+		const countsMap = new Map();
+		userPermittedLoans.forEach((l) => {
+			const f = String(l.follower || l.follower_name || '').trim();
+			if (!f) return;
+			const key = f.toLowerCase();
+			if (!countsMap.has(key)) {
+				countsMap.set(key, { id: f, label: f, dot: 'bg-indigo-500', count: 0 });
+			}
+			countsMap.get(key).count += 1;
+		});
+		const items = Array.from(countsMap.values()).sort((a, b) =>
+			b.count !== a.count ? b.count - a.count : a.label.localeCompare(b.label)
+		);
+		return [{ id: 'ALL', label: 'All Followers', dot: 'bg-slate-400', count: userPermittedLoans.length }, ...items];
+	}, [userPermittedLoans]);
+
 	const loanTypeFilterOptions = useMemo(() => {
 		const directCount = userPermittedLoans.filter(
 			(l) => !Array.isArray(l.secondaryAccounts) || l.secondaryAccounts.length === 0
@@ -4056,6 +4074,13 @@ export default function JointLoanST({
 		return userPermittedLoans.filter((loan) => {
 			if (statusFilter !== 'ALL' && loan.status !== statusFilter) return false;
 			if (!doesLoanMatchAccount(loan, accountFilter, availableAccountObjects)) return false;
+			if (
+				followerFilter !== 'ALL' &&
+				String(loan.follower || loan.follower_name || '').trim().toLowerCase() !==
+					followerFilter.toLowerCase()
+			) {
+				return false;
+			}
 			const isDirect = !Array.isArray(loan.secondaryAccounts) || loan.secondaryAccounts.length === 0;
 			if (loanTypeFilter === 'DIRECT' && !isDirect) return false;
 			if (loanTypeFilter === 'JOINT' && isDirect) return false;
@@ -4069,7 +4094,7 @@ export default function JointLoanST({
 			}
 			return true;
 		});
-	}, [userPermittedLoans, statusFilter, accountFilter, loanTypeFilter, dateRangeFilter, searchQuery, availableAccountObjects]);
+	}, [userPermittedLoans, statusFilter, accountFilter, followerFilter, loanTypeFilter, dateRangeFilter, searchQuery, availableAccountObjects]);
 
 	const totalItems = filteredLoans.length;
 	const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
@@ -4086,7 +4111,7 @@ export default function JointLoanST({
 
 	useEffect(() => {
 		setCurrentPage(1);
-	}, [statusFilter, searchQuery, accountFilter, loanTypeFilter, dateRangeFilter, accountRoleFilter]);
+	}, [statusFilter, searchQuery, accountFilter, followerFilter, loanTypeFilter, dateRangeFilter, accountRoleFilter]);
 
 	const getPageNumbers = () => {
 		if (totalPages <= 5) return Array.from({ length: totalPages }, (_, i) => i + 1);
@@ -4639,6 +4664,7 @@ export default function JointLoanST({
 	const hasActiveFilters =
 		statusFilter !== 'ALL' ||
 		accountFilter !== 'ALL' ||
+		followerFilter !== 'ALL' ||
 		loanTypeFilter !== 'ALL' ||
 		Boolean(dateRangeFilter.startDate) ||
 		Boolean(dateRangeFilter.endDate) ||
@@ -4647,6 +4673,7 @@ export default function JointLoanST({
 	const handleResetFilters = () => {
 		setStatusFilter('ALL');
 		setAccountFilter('ALL');
+		setFollowerFilter('ALL');
 		setLoanTypeFilter('ALL');
 		setDateRangeFilter({ startDate: '', endDate: '' });
 		setInternalSearchQuery('');
@@ -4657,6 +4684,7 @@ export default function JointLoanST({
 			const isFiltered = Boolean(
 				(statusFilter && statusFilter !== 'ALL') ||
 					(accountFilter && accountFilter !== 'ALL') ||
+					(followerFilter && followerFilter !== 'ALL') ||
 					(loanTypeFilter && loanTypeFilter !== 'ALL') ||
 					dateRangeFilter?.startDate ||
 					dateRangeFilter?.endDate ||
@@ -5023,6 +5051,11 @@ export default function JointLoanST({
 							options={accountFilterOptions}
 						/>
 						<ModernStatusDropdown
+							value={followerFilter}
+							onChange={setFollowerFilter}
+							options={followerFilterOptions}
+						/>
+						<ModernStatusDropdown
 							value={loanTypeFilter}
 							onChange={setLoanTypeFilter}
 							options={loanTypeFilterOptions}
@@ -5040,28 +5073,6 @@ export default function JointLoanST({
 							>
 								<span className="material-symbols-outlined text-[15px]">filter_list_off</span>
 								<span>Reset All</span>
-							</button>
-						)}
-					</div>
-
-					<div className="relative min-w-[200px] sm:w-64">
-						<span className="material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 text-[18px] text-slate-400">
-							search
-						</span>
-						<input
-							type="text"
-							value={internalSearchQuery}
-							onChange={(e) => setInternalSearchQuery(e.target.value)}
-							placeholder="Search borrower, follower, ID, amount..."
-							className="w-full h-9 pl-8 pr-8 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:bg-white placeholder:text-slate-400 font-medium"
-						/>
-						{internalSearchQuery && (
-							<button
-								type="button"
-								onClick={() => setInternalSearchQuery('')}
-								className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-							>
-								<span className="material-symbols-outlined text-[16px]">close</span>
 							</button>
 						)}
 					</div>
