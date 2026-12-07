@@ -84,7 +84,9 @@ with app.app_context():
                 conn.execute(db.text("ALTER TABLE repayment_schedule ADD COLUMN IF NOT EXISTS payout_notes TEXT;"))
                 conn.execute(db.text("ALTER TABLE repayment_schedule ADD COLUMN IF NOT EXISTS payout_approval_target VARCHAR(50);"))
                 conn.execute(db.text("ALTER TABLE repayment_schedule ADD COLUMN IF NOT EXISTS payout_requested_role VARCHAR(50);"))
+                conn.execute(db.text("ALTER TABLE followers ADD COLUMN IF NOT EXISTS follower_type VARCHAR(40) DEFAULT 'partner';"))
                 conn.execute(db.text("ALTER TABLE joint_loans_st ADD COLUMN IF NOT EXISTS follower VARCHAR(120);"))
+                conn.execute(db.text("ALTER TABLE joint_loans_st ADD COLUMN IF NOT EXISTS credit_manager VARCHAR(120);"))
                 conn.execute(db.text("ALTER TABLE joint_loans_st ADD COLUMN IF NOT EXISTS tenure_days INTEGER;"))
                 conn.execute(db.text("ALTER TABLE joint_loans_st ADD COLUMN IF NOT EXISTS overdue_days INTEGER;"))
                 conn.execute(db.text("ALTER TABLE joint_loan_st_payments ADD COLUMN IF NOT EXISTS primary_principal_paid FLOAT;"))
@@ -2742,10 +2744,15 @@ def delete_account_name(acc_id):
 # ------------------------------------------------------------------
 def serialize_follower(f):
     """Serialize Follower model to JSON dictionary."""
+    f_type = (getattr(f, 'follower_type', None) or 'partner').strip().lower()
+    if f_type not in ('partner', 'credit_manager'):
+        f_type = 'partner'
     return {
         'id': f.id,
         'name': f.name,
         'phone': f.phone or '',
+        'type': f_type,
+        'follower_type': f_type,
         'status': (f.status or 'active').lower(),
         'created_at': f.created_at or '',
     }
@@ -2764,6 +2771,9 @@ def create_follower():
     payload = request.get_json(force=True, silent=True) or {}
     name = (payload.get('name') or '').strip()
     phone = (payload.get('phone') or '').strip() or None
+    f_type = (payload.get('type') or payload.get('follower_type') or 'partner').strip().lower()
+    if f_type not in ('partner', 'credit_manager'):
+        f_type = 'partner'
     status = (payload.get('status') or 'active').strip().lower()
     if status not in ('active', 'inactive'):
         status = 'active'
@@ -2779,6 +2789,7 @@ def create_follower():
         new_follower = Follower(
             name=name,
             phone=phone,
+            follower_type=f_type,
             status=status,
             created_at=datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
         )
@@ -2814,6 +2825,10 @@ def update_follower(follower_id):
 
     if 'phone' in payload:
         follower.phone = (payload.get('phone') or '').strip() or None
+
+    if 'type' in payload or 'follower_type' in payload:
+        f_type = (payload.get('type') or payload.get('follower_type') or 'partner').strip().lower()
+        follower.follower_type = f_type if f_type in ('partner', 'credit_manager') else 'partner'
 
     if 'status' in payload:
         status = (payload.get('status') or 'active').strip().lower()

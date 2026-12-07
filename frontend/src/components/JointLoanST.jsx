@@ -2163,7 +2163,7 @@ function JointLoanSTDetailsPage({
 							);
 							const recdPct = totalPrin > 0 ? Math.round((sumPrin / totalPrin) * 100) : 0;
 							const balPct = totalPrin > 0 ? Math.round((balPrin / totalPrin) * 100) : 0;
-							const tableColSpan = 9 + Math.max(1, secAccounts.length);
+							const tableColSpan = secAccounts.length > 0 ? 9 + secAccounts.length : 8;
 
 							return (
 								<div className="overflow-x-auto min-h-[220px]">
@@ -2176,15 +2176,15 @@ function JointLoanSTDetailsPage({
 												<th className="py-3 px-3.5 text-right">Int</th>
 												<th className="py-3 px-3.5 text-center">Days</th>
 												<th className="py-3 px-3.5 text-right">{primaryTag}</th>
-												<th className="py-3 px-3.5 text-center min-w-[165px]">Payout Date</th>
-												{secAccounts.length > 0 ? (
-													secAccounts.map((sa, sIdx) => (
-														<th key={`hdr-sec-${sa.accountName}-${sIdx}`} className="py-3 px-3.5 text-right">
-															{sa.tag}
-														</th>
-													))
-												) : (
-													<th className="py-3 px-3.5 text-right">Sec</th>
+												{secAccounts.length > 0 && (
+													<>
+														<th className="py-3 px-3.5 text-center min-w-[165px]">Payout Date</th>
+														{secAccounts.map((sa, sIdx) => (
+															<th key={`hdr-sec-${sa.accountName}-${sIdx}`} className="py-3 px-3.5 text-right">
+																{sa.tag}
+															</th>
+														))}
+													</>
 												)}
 												<th className="py-3 px-3.5 text-right">Tds</th>
 												<th className="py-3 px-2 w-16 min-w-[64px] max-w-[64px] text-center sticky right-0 z-10 bg-slate-100/95 text-slate-600 font-bold text-[11px] uppercase tracking-wider border-l border-slate-200/80 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)]">
@@ -2312,8 +2312,9 @@ function JointLoanSTDetailsPage({
 																	</div>
 																)}
 															</td>
+															{secAccounts.length > 0 && (
 															<td className="py-2 px-3 text-center whitespace-nowrap">
-																{row.isWriteOff || secAccounts.length === 0 ? (
+																{row.isWriteOff ? (
 																	<span className="text-slate-400">—</span>
 																) : (() => {
 																	const currentPayoutDate =
@@ -2377,11 +2378,8 @@ function JointLoanSTDetailsPage({
 																	);
 																})()}
 															</td>
-															{secAccounts.length === 0 ? (
-																<td className="py-2 px-3.5 text-right whitespace-nowrap">
-																	<span className="text-slate-400">—</span>
-																</td>
-															) : (
+															)}
+															{secAccounts.length > 0 &&
 																secAccounts.map((sa, sIdx) => {
 																	const item = netSecRows[sIdx] || { sPrin: 0, sInt: 0, sTot: 0, sTds: 0 };
 																	return (
@@ -2404,8 +2402,7 @@ function JointLoanSTDetailsPage({
 																			)}
 																		</td>
 																	);
-																})
-															)}
+																})}
 															<td className="py-2 px-3.5 text-right font-bold text-slate-700 whitespace-nowrap">
 																{tdsAmt > 0 ? formatCurrency(tdsAmt) : '—'}
 															</td>
@@ -2468,24 +2465,24 @@ function JointLoanSTDetailsPage({
 												<td className="py-3.5 px-3.5 text-right font-black text-[13px] text-blue-900 whitespace-nowrap">
 													{formatCurrency(totalPri)}
 												</td>
-												<td className="py-3.5 px-3.5 text-center text-slate-400 font-semibold text-[11px]">
-													—
-												</td>
-												{secAccounts.length > 0 ? (
-													totalSecByAcc.map((sTot, sIdx) => {
-														const purpleShades = ['text-purple-900', 'text-violet-900', 'text-fuchsia-900'];
-														const shade = purpleShades[sIdx % purpleShades.length];
-														return (
-															<td
-																key={`tot-sec-${sIdx}`}
-																className={`py-3.5 px-3.5 text-right font-black text-[13px] ${shade} whitespace-nowrap`}
-															>
-																{formatCurrency(sTot)}
-															</td>
-														);
-													})
-												) : (
-													<td className="py-3.5 px-3.5 text-right text-slate-400">—</td>
+												{secAccounts.length > 0 && (
+													<>
+														<td className="py-3.5 px-3.5 text-center text-slate-400 font-semibold text-[11px]">
+															—
+														</td>
+														{totalSecByAcc.map((sTot, sIdx) => {
+															const purpleShades = ['text-purple-900', 'text-violet-900', 'text-fuchsia-900'];
+															const shade = purpleShades[sIdx % purpleShades.length];
+															return (
+																<td
+																	key={`tot-sec-${sIdx}`}
+																	className={`py-3.5 px-3.5 text-right font-black text-[13px] ${shade} whitespace-nowrap`}
+																>
+																	{formatCurrency(sTot)}
+																</td>
+															);
+														})}
+													</>
 												)}
 												<td className="py-3.5 px-3.5 text-right font-black text-[12.5px] text-amber-900 whitespace-nowrap">
 													{sumTds > 0 ? (
@@ -2524,20 +2521,20 @@ function JointLoanSTDetailsPage({
 												<td className="py-3.5 px-3.5 text-right font-black text-[13px] text-emerald-800 whitespace-nowrap">
 													{formatCurrency(sumPri)}
 												</td>
-												<td className="py-3.5 px-3.5 text-center text-slate-400 font-semibold text-[11px]">
-													—
-												</td>
-												{secAccounts.length > 0 ? (
-													sumSecByAcc.map((sSum, sIdx) => (
-														<td
-															key={`recd-sec-${sIdx}`}
-															className="py-3.5 px-3.5 text-right font-black text-[13px] text-emerald-700 whitespace-nowrap"
-														>
-															{formatCurrency(sSum)}
+												{secAccounts.length > 0 && (
+													<>
+														<td className="py-3.5 px-3.5 text-center text-slate-400 font-semibold text-[11px]">
+															—
 														</td>
-													))
-												) : (
-													<td className="py-3.5 px-3.5 text-right text-slate-400">—</td>
+														{sumSecByAcc.map((sSum, sIdx) => (
+															<td
+																key={`recd-sec-${sIdx}`}
+																className="py-3.5 px-3.5 text-right font-black text-[13px] text-emerald-700 whitespace-nowrap"
+															>
+																{formatCurrency(sSum)}
+															</td>
+														))}
+													</>
 												)}
 												<td className="py-3.5 px-3.5 text-right font-black text-[12.5px] text-emerald-900 whitespace-nowrap">
 													{sumTds > 0 ? (
@@ -2574,20 +2571,20 @@ function JointLoanSTDetailsPage({
 													<td className="py-3.5 px-3.5 text-right font-black text-[13px] text-amber-800 whitespace-nowrap">
 														{formatCurrency(woPri)}
 													</td>
-													<td className="py-3.5 px-3.5 text-center text-slate-400 font-semibold text-[11px]">
-														—
-													</td>
-													{secAccounts.length > 0 ? (
-														woSecByAcc.map((sWo, sIdx) => (
-															<td
-																key={`wo-sec-${sIdx}`}
-																className="py-3.5 px-3.5 text-right font-black text-[13px] text-amber-800 whitespace-nowrap"
-															>
-																{formatCurrency(sWo)}
+													{secAccounts.length > 0 && (
+														<>
+															<td className="py-3.5 px-3.5 text-center text-slate-400 font-semibold text-[11px]">
+																—
 															</td>
-														))
-													) : (
-														<td className="py-3.5 px-3.5 text-right text-slate-400">—</td>
+															{woSecByAcc.map((sWo, sIdx) => (
+																<td
+																	key={`wo-sec-${sIdx}`}
+																	className="py-3.5 px-3.5 text-right font-black text-[13px] text-amber-800 whitespace-nowrap"
+																>
+																	{formatCurrency(sWo)}
+																</td>
+															))}
+														</>
 													)}
 													<td className="py-3.5 px-3.5 text-right text-slate-400 font-semibold text-[11px]">
 														—
@@ -2621,20 +2618,20 @@ function JointLoanSTDetailsPage({
 												<td className="py-3.5 px-3.5 text-right font-black text-[13px] text-rose-800 whitespace-nowrap">
 													{formatCurrency(balPri)}
 												</td>
-												<td className="py-3.5 px-3.5 text-center text-slate-400 font-semibold text-[11px]">
-													—
-												</td>
-												{secAccounts.length > 0 ? (
-													balSecByAcc.map((sBal, sIdx) => (
-														<td
-															key={`bal-sec-${sIdx}`}
-															className="py-3.5 px-3.5 text-right font-black text-[13px] text-rose-700 whitespace-nowrap"
-														>
-															{formatCurrency(sBal)}
+												{secAccounts.length > 0 && (
+													<>
+														<td className="py-3.5 px-3.5 text-center text-slate-400 font-semibold text-[11px]">
+															—
 														</td>
-													))
-												) : (
-													<td className="py-3.5 px-3.5 text-right text-slate-400">—</td>
+														{balSecByAcc.map((sBal, sIdx) => (
+															<td
+																key={`bal-sec-${sIdx}`}
+																className="py-3.5 px-3.5 text-right font-black text-[13px] text-rose-700 whitespace-nowrap"
+															>
+																{formatCurrency(sBal)}
+															</td>
+														))}
+													</>
 												)}
 												<td className="py-3.5 px-3.5 text-right text-rose-400 font-semibold text-[11px]">
 													—
@@ -3579,7 +3576,13 @@ function JointLoanSTDetailsPage({
 // ─────────────────────────────────────────────────────────────────────────────
 // Follower Combobox (synced with Settings -> Followers, still allows typing)
 // ─────────────────────────────────────────────────────────────────────────────
-function FollowerSelect({ value, onChange, followers = [] }) {
+function FollowerSelect({
+	value,
+	onChange,
+	followers = [],
+	placeholder = null,
+	emptyText = 'No followers configured in Settings → Followers yet',
+}) {
 	const [isOpen, setIsOpen] = useState(false);
 	const wrapperRef = useRef(null);
 
@@ -3632,9 +3635,10 @@ function FollowerSelect({ value, onChange, followers = [] }) {
 					if (!isOpen) setIsOpen(true);
 				}}
 				placeholder={
-					activeFollowers.length > 0
-						? 'Select or type follower name'
-						: 'Enter follower / executive name'
+					placeholder ||
+					(activeFollowers.length > 0
+						? 'Select or type name'
+						: 'Enter name')
 				}
 				className="w-full h-10 pl-3 pr-14 rounded-xl text-[13px] font-semibold bg-white border border-slate-200 focus:outline-none focus:ring-2 focus:ring-primary/20 text-slate-900 shadow-2xs"
 			/>
@@ -3707,7 +3711,7 @@ function FollowerSelect({ value, onChange, followers = [] }) {
 							})
 						) : (
 							<div className="px-3 py-3 text-center text-[11.5px] text-slate-400">
-								No followers configured in Settings → Followers yet
+								{emptyText}
 							</div>
 						)}
 					</div>
@@ -3732,7 +3736,6 @@ export default function JointLoanST({
 
 	const [statusFilter, setStatusFilter] = useState('ALL');
 	const [accountFilter, setAccountFilter] = useState('ALL');
-	const [followerFilter, setFollowerFilter] = useState('ALL');
 	const [loanTypeFilter, setLoanTypeFilter] = useState('ALL'); // 'ALL' | 'DIRECT' | 'JOINT'
 	const [dateRangeFilter, setDateRangeFilter] = useState({ startDate: '', endDate: '' });
 	const [accountRoleFilter, setAccountRoleFilter] = useState('all'); // 'all' | 'primary' | 'secondary'
@@ -3755,6 +3758,7 @@ export default function JointLoanST({
 	const [loanIdInput, setLoanIdInput] = useState('');
 	const [clientNameInput, setClientNameInput] = useState('');
 	const [followerNameInput, setFollowerNameInput] = useState('');
+	const [creditManagerInput, setCreditManagerInput] = useState('');
 	const [loanDateInput, setLoanDateInput] = useState(getTodayDDMMYYYY);
 	const [totalPrincipalInput, setTotalPrincipalInput] = useState('');
 	const [primaryLenderInput, setPrimaryLenderInput] = useState('');
@@ -4040,23 +4044,6 @@ export default function JointLoanST({
 		return [{ id: 'ALL', label: 'All Accounts', count: userPermittedLoans.length }, ...dbOptions];
 	}, [availableAccountObjects, userPermittedLoans, userPermissions]);
 
-	const followerFilterOptions = useMemo(() => {
-		const countsMap = new Map();
-		userPermittedLoans.forEach((l) => {
-			const f = String(l.follower || l.follower_name || '').trim();
-			if (!f) return;
-			const key = f.toLowerCase();
-			if (!countsMap.has(key)) {
-				countsMap.set(key, { id: f, label: f, dot: 'bg-indigo-500', count: 0 });
-			}
-			countsMap.get(key).count += 1;
-		});
-		const items = Array.from(countsMap.values()).sort((a, b) =>
-			b.count !== a.count ? b.count - a.count : a.label.localeCompare(b.label)
-		);
-		return [{ id: 'ALL', label: 'All Followers', dot: 'bg-slate-400', count: userPermittedLoans.length }, ...items];
-	}, [userPermittedLoans]);
-
 	const loanTypeFilterOptions = useMemo(() => {
 		const directCount = userPermittedLoans.filter(
 			(l) => !Array.isArray(l.secondaryAccounts) || l.secondaryAccounts.length === 0
@@ -4074,13 +4061,6 @@ export default function JointLoanST({
 		return userPermittedLoans.filter((loan) => {
 			if (statusFilter !== 'ALL' && loan.status !== statusFilter) return false;
 			if (!doesLoanMatchAccount(loan, accountFilter, availableAccountObjects)) return false;
-			if (
-				followerFilter !== 'ALL' &&
-				String(loan.follower || loan.follower_name || '').trim().toLowerCase() !==
-					followerFilter.toLowerCase()
-			) {
-				return false;
-			}
 			const isDirect = !Array.isArray(loan.secondaryAccounts) || loan.secondaryAccounts.length === 0;
 			if (loanTypeFilter === 'DIRECT' && !isDirect) return false;
 			if (loanTypeFilter === 'JOINT' && isDirect) return false;
@@ -4094,7 +4074,7 @@ export default function JointLoanST({
 			}
 			return true;
 		});
-	}, [userPermittedLoans, statusFilter, accountFilter, followerFilter, loanTypeFilter, dateRangeFilter, searchQuery, availableAccountObjects]);
+	}, [userPermittedLoans, statusFilter, accountFilter, loanTypeFilter, dateRangeFilter, searchQuery, availableAccountObjects]);
 
 	const totalItems = filteredLoans.length;
 	const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
@@ -4111,7 +4091,7 @@ export default function JointLoanST({
 
 	useEffect(() => {
 		setCurrentPage(1);
-	}, [statusFilter, searchQuery, accountFilter, followerFilter, loanTypeFilter, dateRangeFilter, accountRoleFilter]);
+	}, [statusFilter, searchQuery, accountFilter, loanTypeFilter, dateRangeFilter, accountRoleFilter]);
 
 	const getPageNumbers = () => {
 		if (totalPages <= 5) return Array.from({ length: totalPages }, (_, i) => i + 1);
@@ -4375,6 +4355,7 @@ export default function JointLoanST({
 		setLoanIdInput('');
 		setClientNameInput('');
 		setFollowerNameInput('');
+		setCreditManagerInput('');
 		setLoanDateInput(getTodayDDMMYYYY());
 		setTotalPrincipalInput('');
 		setPrimaryLenderInput(primaryLenderOptions.length === 1 ? primaryLenderOptions[0] : '');
@@ -4437,6 +4418,7 @@ export default function JointLoanST({
 		setLoanIdInput(targetLoan.loan_ref_id ? String(targetLoan.loan_ref_id).toUpperCase() : '');
 		setClientNameInput(targetLoan.client_account_name || '');
 		setFollowerNameInput(targetLoan.follower || '');
+		setCreditManagerInput(targetLoan.credit_manager || targetLoan.creditManager || '');
 		setLoanDateInput(targetLoan.loan_date || getTodayDDMMYYYY());
 		setTotalPrincipalInput(totalAmt > 0 ? formatIndianNumber(String(totalAmt)) : '');
 		setPrimaryLenderInput(targetLoan.primary_account_name || '');
@@ -4559,6 +4541,7 @@ export default function JointLoanST({
 					loan_ref_id: hasRef ? optionalLoanId : null,
 					client_account_name: clientName,
 					follower: followerNameInput.trim(),
+					credit_manager: creditManagerInput.trim(),
 					loan_date: loanDateInput || getTodayDDMMYYYY(),
 					loan_amount: totalPrincipal,
 					primary_account_name: primaryLender,
@@ -4606,6 +4589,7 @@ export default function JointLoanST({
 				loan_ref_id: hasRef ? optionalLoanId : null,
 				client_account_name: clientName,
 				follower: followerNameInput.trim(),
+				credit_manager: creditManagerInput.trim(),
 				loan_date: loanDateInput || getTodayDDMMYYYY(),
 				loan_amount: totalPrincipal,
 				primary_account_name: primaryLender,
@@ -4664,7 +4648,6 @@ export default function JointLoanST({
 	const hasActiveFilters =
 		statusFilter !== 'ALL' ||
 		accountFilter !== 'ALL' ||
-		followerFilter !== 'ALL' ||
 		loanTypeFilter !== 'ALL' ||
 		Boolean(dateRangeFilter.startDate) ||
 		Boolean(dateRangeFilter.endDate) ||
@@ -4673,7 +4656,6 @@ export default function JointLoanST({
 	const handleResetFilters = () => {
 		setStatusFilter('ALL');
 		setAccountFilter('ALL');
-		setFollowerFilter('ALL');
 		setLoanTypeFilter('ALL');
 		setDateRangeFilter({ startDate: '', endDate: '' });
 		setInternalSearchQuery('');
@@ -4684,7 +4666,6 @@ export default function JointLoanST({
 			const isFiltered = Boolean(
 				(statusFilter && statusFilter !== 'ALL') ||
 					(accountFilter && accountFilter !== 'ALL') ||
-					(followerFilter && followerFilter !== 'ALL') ||
 					(loanTypeFilter && loanTypeFilter !== 'ALL') ||
 					dateRangeFilter?.startDate ||
 					dateRangeFilter?.endDate ||
@@ -5051,11 +5032,6 @@ export default function JointLoanST({
 							options={accountFilterOptions}
 						/>
 						<ModernStatusDropdown
-							value={followerFilter}
-							onChange={setFollowerFilter}
-							options={followerFilterOptions}
-						/>
-						<ModernStatusDropdown
 							value={loanTypeFilter}
 							onChange={setLoanTypeFilter}
 							options={loanTypeFilterOptions}
@@ -5086,7 +5062,6 @@ export default function JointLoanST({
 								<th className="py-3 px-4 whitespace-nowrap">Loan ID</th>
 								<th className="py-3 px-4 whitespace-nowrap">Loan Date</th>
 								<th className="py-3 px-4 whitespace-nowrap">Client Name</th>
-								<th className="py-3 px-4 whitespace-nowrap">Follower</th>
 								<th className="py-3 px-4 whitespace-nowrap">Primary</th>
 								<th className="py-3 px-4 whitespace-nowrap">Principal</th>
 								<th className="py-3 px-4 whitespace-nowrap">Int / Day</th>
@@ -5097,10 +5072,10 @@ export default function JointLoanST({
 						</thead>
 						<tbody className="divide-y divide-slate-100 text-[13px] bg-white">
 							{isLoadingLoans ? (
-								<TableLoader colSpan={11} text="Loading joint loans (ST)..." size="lg" />
+								<TableLoader colSpan={10} text="Loading joint loans (ST)..." size="lg" />
 							) : filteredLoans.length === 0 ? (
 								<tr>
-									<td colSpan="11" className="py-16 text-center">
+									<td colSpan="10" className="py-16 text-center">
 										<div className="max-w-sm mx-auto">
 											<div className="w-14 h-14 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">
 												<span className="material-symbols-outlined text-[28px]">search_off</span>
@@ -5167,9 +5142,6 @@ export default function JointLoanST({
 											</td>
 											<td className="py-3 px-4 font-extrabold text-slate-900 group-hover:text-primary transition-colors">
 												{loan.client_account_name || '-'}
-											</td>
-											<td className="py-3 px-4 font-semibold text-slate-700 whitespace-nowrap">
-												{loan.follower || loan.follower_name || '—'}
 											</td>
 											<td className="py-3 px-4 whitespace-nowrap">
 												<span
@@ -5496,29 +5468,49 @@ export default function JointLoanST({
 									</div>
 								</div>
 
-								{/* Row 2: Client Name (Full Width) */}
+								{/* Row 2: Client Name */}
+								<div>
+									<label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
+										Client Name <span className="text-rose-500">*</span>
+									</label>
+									<input
+										type="text"
+										required
+										value={clientNameInput}
+										onChange={(e) => setClientNameInput(e.target.value)}
+										placeholder="Enter client name"
+										className="w-full h-10 px-3 rounded-xl text-[13px] font-semibold bg-white border border-slate-200 focus:outline-none focus:ring-2 focus:ring-primary/20 text-slate-900 shadow-2xs"
+									/>
+								</div>
+
+								{/* Row 2b: Partner Name & Credit Manager Name */}
 								<div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
 									<div>
 										<label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
-											Client Name <span className="text-rose-500">*</span>
-										</label>
-										<input
-											type="text"
-											required
-											value={clientNameInput}
-											onChange={(e) => setClientNameInput(e.target.value)}
-											placeholder="Enter client name"
-											className="w-full h-10 px-3 rounded-xl text-[13px] font-semibold bg-white border border-slate-200 focus:outline-none focus:ring-2 focus:ring-primary/20 text-slate-900 shadow-2xs"
-										/>
-									</div>
-									<div>
-										<label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
-											Follower <span className="text-slate-400 font-normal normal-case">(Optional)</span>
+											Partner Name <span className="text-slate-400 font-normal normal-case">(Optional)</span>
 										</label>
 										<FollowerSelect
 											value={followerNameInput}
 											onChange={setFollowerNameInput}
-											followers={managedFollowers}
+											followers={managedFollowers.filter(
+												(f) => (f.type || f.follower_type || 'partner').toLowerCase() === 'partner'
+											)}
+											placeholder="Select or type partner name"
+											emptyText="No partners configured in Settings → Followers yet"
+										/>
+									</div>
+									<div>
+										<label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
+											Credit Manager Name <span className="text-slate-400 font-normal normal-case">(Optional)</span>
+										</label>
+										<FollowerSelect
+											value={creditManagerInput}
+											onChange={setCreditManagerInput}
+											followers={managedFollowers.filter(
+												(f) => (f.type || f.follower_type || '').toLowerCase() === 'credit_manager'
+											)}
+											placeholder="Select or type credit manager"
+											emptyText="No credit managers configured in Settings → Followers yet"
 										/>
 									</div>
 								</div>

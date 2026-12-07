@@ -322,6 +322,7 @@ export default function Settings({
 	const [followerFormData, setFollowerFormData] = useState({
 		name: '',
 		phone: '',
+		type: 'partner',
 		status: 'active',
 	});
 	const [followerModalError, setFollowerModalError] = useState('');
@@ -840,6 +841,7 @@ export default function Settings({
 		setFollowerFormData({
 			name: '',
 			phone: '',
+			type: 'partner',
 			status: 'active',
 		});
 		setFollowerModalError('');
@@ -848,9 +850,11 @@ export default function Settings({
 
 	const handleOpenEditFollower = (follower) => {
 		setEditingFollower(follower);
+		const fType = (follower.type || follower.follower_type || 'partner').toLowerCase();
 		setFollowerFormData({
 			name: follower.name || '',
 			phone: follower.phone || '',
+			type: fType === 'credit_manager' ? 'credit_manager' : 'partner',
 			status: (follower.status || 'active').toLowerCase(),
 		});
 		setFollowerModalError('');
@@ -874,6 +878,7 @@ export default function Settings({
 				const res = await api.updateFollower(editingFollower.id, {
 					name: trimmedName,
 					phone: trimmedPhone,
+					type: followerFormData.type,
 					status: followerFormData.status,
 				});
 				if (res?.follower) {
@@ -890,6 +895,7 @@ export default function Settings({
 				const res = await api.createFollower({
 					name: trimmedName,
 					phone: trimmedPhone,
+					type: followerFormData.type,
 					status: followerFormData.status,
 				});
 				if (res?.follower) {
@@ -1934,6 +1940,7 @@ export default function Settings({
 									<tr className="bg-slate-50/90 text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200">
 										<th className="py-3 px-4 text-center w-14 whitespace-nowrap">S.No</th>
 										<th className="py-3 px-4 whitespace-nowrap">Follower</th>
+										<th className="py-3 px-4 whitespace-nowrap">Type</th>
 										<th className="py-3 px-4 whitespace-nowrap">Status</th>
 										<th className="py-3 px-4 text-right whitespace-nowrap">Actions</th>
 									</tr>
@@ -2004,6 +2011,17 @@ export default function Settings({
 																{follower.name}
 															</span>
 														</div>
+													</td>
+													<td className="py-3 px-4 whitespace-nowrap">
+														{(follower.type || follower.follower_type || 'partner').toLowerCase() === 'credit_manager' ? (
+															<span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-purple-50 text-purple-700 ring-1 ring-purple-200">
+																Credit Manager
+															</span>
+														) : (
+															<span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 text-blue-700 ring-1 ring-blue-200">
+																Partner
+															</span>
+														)}
 													</td>
 													<td className="py-3 px-4 whitespace-nowrap">
 														{isActive ? (
@@ -3870,6 +3888,36 @@ export default function Settings({
 											placeholder="e.g. Ramesh Kumar"
 											className="w-full pl-9 pr-3.5 py-2.5 rounded-xl text-[12.5px] bg-slate-50 border border-slate-200/90 focus:bg-white focus:border-[#ff5c00] focus:ring-0 focus:outline-none outline-none transition-all text-slate-900 font-semibold placeholder:text-slate-400"
 										/>
+									</div>
+								</div>
+
+								{/* Type Selector (Partner / Credit Manager) */}
+								<div>
+									<label className="block text-[11.5px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+										Type <span className="text-rose-500">*</span>
+									</label>
+									<div className="grid grid-cols-2 gap-2.5">
+										{[
+											{ id: 'partner', label: 'Partner', icon: 'handshake' },
+											{ id: 'credit_manager', label: 'Credit Manager', icon: 'badge' },
+										].map((opt) => {
+											const isSelected = (followerFormData.type || 'partner') === opt.id;
+											return (
+												<button
+													key={opt.id}
+													type="button"
+													onClick={() => setFollowerFormData({ ...followerFormData, type: opt.id })}
+													className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border text-[12.5px] font-bold transition-all cursor-pointer ${
+														isSelected
+															? 'bg-primary text-white border-primary shadow-sm'
+															: 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-800'
+													}`}
+												>
+													<span className="material-symbols-outlined text-[17px]">{opt.icon}</span>
+													<span>{opt.label}</span>
+												</button>
+											);
+										})}
 									</div>
 								</div>
 

@@ -662,6 +662,8 @@ def create_joint_loan_st_blueprint(
             'client_account_name': borrower_name,
             'follower': loan.follower or '',
             'follower_name': loan.follower or '',
+            'credit_manager': getattr(loan, 'credit_manager', None) or '',
+            'creditManager': getattr(loan, 'credit_manager', None) or '',
             'primaryBorrower': {
                 'name': borrower_name,
                 'initials': initials,
@@ -979,11 +981,17 @@ def create_joint_loan_st_blueprint(
                 or payload.get('followerName')
                 or ''
             ).strip() or None
+            credit_manager_name = str(
+                payload.get('credit_manager')
+                or payload.get('creditManager')
+                or ''
+            ).strip() or None
 
             loan = JointLoanST(
                 loan_ref_id=ref_id,
                 client_account_name=client_name,
                 follower=follower_name,
+                credit_manager=credit_manager_name,
                 loan_amount=total_principal,
                 loan_date=loan_date,
                 interest_per_day=int_per_day,
@@ -1183,6 +1191,15 @@ def create_joint_loan_st_blueprint(
                 if f_val != str(loan.follower or ''):
                     edited_details = True
                 loan.follower = f_val or None
+            if 'credit_manager' in payload or 'creditManager' in payload:
+                cm_val = str(
+                    payload.get('credit_manager')
+                    or payload.get('creditManager')
+                    or ''
+                ).strip()
+                if cm_val != str(getattr(loan, 'credit_manager', None) or ''):
+                    edited_details = True
+                loan.credit_manager = cm_val or None
             if 'tenure_days' in payload or 'tenureDays' in payload:
                 raw_t = payload.get('tenure_days') if 'tenure_days' in payload else payload.get('tenureDays')
                 if raw_t is None or str(raw_t).strip() == '':
